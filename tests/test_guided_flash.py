@@ -13,7 +13,7 @@ def mpinfo(fabricante):
     return bytes(d)
 
 
-def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0):
+def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0, recovery=0):
     """Roda 'run' e devolve o que foi enviado ao controlador falso."""
     log, atual = [], list(ident)
 
@@ -29,7 +29,7 @@ def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0):
 
         def __init__(self, be): pass
         def enable(self, **k): return ("ready", 1, 0)
-        def to_recovery(self): return 0
+        def to_recovery(self): return recovery
         def get_mpinfo(self, *a, **k): return mp
         def set_fwconfig(self, p): return 0
 
@@ -52,6 +52,7 @@ def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0):
 
     P = types.ModuleType("netac_pipeline")
     P.MAGIC_GRIT = P.MAGIC_INNO = P.BUF_OFF = P.REG_CC = P.REG_CSTS = 0
+    P.ASQ_OFF = P.ACQ_OFF = P.SQ0TDBL = 0
     os.environ["NETAC_CDEV"] = "falso"
     P.CDEV, P.VfioCdev, P.Nvme, P.flash_file = "", lambda c: None, Nvme, flash_file
     P.cmfg_conf_page = lambda d: (b"c", None)
@@ -113,6 +114,9 @@ class Fluxo(unittest.TestCase):
         log = rodar(ROM, cc=1, status_identify=2)
         self.assertNotIn("FLASH programmer", log)
         self.assertEqual(log[-1], "HOLD3")
+
+    def test_torecovery_sem_resposta_nao_grava_nada(self):
+        self.assertEqual(rodar(ROM, recovery=None), ["GRAVAR LOADER E PROGRAMMER", "HOLD3"])
 
     def test_ddr_com_erro_impede_o_rdisk(self):
         log = rodar(PROG, falha=("ddr",))

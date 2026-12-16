@@ -12,7 +12,7 @@ Pontos importantes aprendidos na pratica (veja docs/09-como-funciona.md):
   - Em qualquer falha o script NAO sai: mantem o dispositivo aberto (hold), porque o dispositivo morre
     quando o processo que o segura termina.
 Este arquivo depende do netac_pipeline.py do projeto upstream (MIT), baixado em vendor/."""
-import hashlib, json, os, select, signal, sys, time, traceback
+import hashlib, json, os, select, signal, struct, sys, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FW_DIR = os.environ.get("NETAC_FW_DIR", os.path.join(ROOT, "firmware"))
@@ -28,11 +28,104 @@ except ImportError as e:
     print("Rode scripts/linux/01-baixar-upstream.sh ou defina NETAC_UPSTREAM.")
     sys.exit(2)
 for _nome in ("VfioCdev", "Nvme", "flash_file", "cmfg_conf_page", "MAGIC_GRIT",
-              "MAGIC_INNO", "BUF_OFF", "REG_CC", "REG_CSTS", "CDEV"):
+              "MAGIC_INNO", "BUF_OFF", "REG_CC", "REG_CSTS", "CDEV", "ASQ_OFF", "ACQ_OFF", "SQ0TDBL"):
     if not hasattr(P, _nome):
         print(f"O netac_pipeline.py do upstream nao tem '{_nome}'. O projeto upstream mudou.")
         print("Use o commit registrado em logs/upstream-commit.txt (git checkout <commit>).")
         sys.exit(2)
+
+
+class NvmeCid(P.Nvme):
+    """Nvme do upstream com a fila administrativa conferida pelo CID.
+
+    O submit() do upstream devolve a primeira resposta que aparece na fila de conclusao, sem olhar
+    o CID. Se um comando estoura o tempo e a resposta dele chega depois, ela seria lida como a
+    resposta do comando seguinte (com o status e o buffer do comando errado). Aqui:
+      - enquanto um comando estiver sem resposta, nenhum comando novo e enviado. A fila so e liberada
+        quando a resposta atrasada chega (e e descartada) ou por um enable() (que reinicia o
+        controlador e as filas);
+      - uma resposta com CID que nao foi enviado, ou que chega durante a espera de outro comando,
+        e tratada como FALHA do comando (o firmware nao devolve o CID certo ou reprocessou um
+        comando antigo). O upstream aceitaria essa resposta como se fosse a certa.
+    Limite: os chamadores escrevem no buffer (BUF_OFF) ANTES de chamar admin(). A protecao do buffer
+    depende de o fluxo nunca escrever nele com um comando pendente: em guided_flash.py todo comando
+    sem resposta leva a hold ou a enable antes da proxima escrita. Nada aqui escreve no CC.
+    O vendor/ nao e alterado: o commit fixado e conferido pelos scripts."""
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.pendentes = set()
+
+    def enable(self, timeout=30.0):
+        r = super().enable(timeout=timeout)
+        self.pendentes = set()  # o reset do controlador descarta os comandos em andamento
+        return r
+
+    def _coleta(self):
+        """Consome UMA entrada da fila de conclusao, se houver. Devolve (cid, dw0, status, era_pendente)
+        ou None."""
+        base = P.ACQ_OFF + self.cq_head * 16
+        dw3 = struct.unpack_from("<I", self.b.mem, base + 12)[0]
+        if ((dw3 >> 16) & 1) != self.phase:
+            return None
+        dw0 = struct.unpack_from("<I", self.b.mem, base)[0]
+        cid, status = dw3 & 0xFFFF, (dw3 >> 17) & 0x7FFF
+        self.cq_head = (self.cq_head + 1) % self.qsize
+        self.b.wr32(self.cq_db_off, self.cq_head)
+        if self.cq_head == 0:
+            self.phase ^= 1
+        era = cid in self.pendentes
+        self.pendentes.discard(cid)
+        return cid, dw0, status, era
+
+    @staticmethod
+    def _inesperado(r, esperado):
+        print(f"  CID INESPERADO: chegou cid {r[0]} (status 0x{r[2]:04x} dw0=0x{r[1]:08x}), "
+              f"{'esperava ' + str(esperado) if esperado else 'nenhum comando pendente'}. "
+              "O firmware nao devolveu o CID certo: o comando e tratado como falha.")
+
+    def submit(self, dwords, timeout=10.0):
+        while (r := self._coleta()) is not None:
+            if not r[3]:
+                self._inesperado(r, None)
+                return None, None, None
+            print(f"  resposta atrasada descartada: cid {r[0]} status 0x{r[2]:04x} dw0=0x{r[1]:08x}")
+        if self.pendentes:
+            print(f"  cid {', '.join(map(str, sorted(self.pendentes)))} ainda sem resposta: "
+                  "comando NAO enviado (so a resposta atrasada ou um enable liberam a fila)")
+            return None, None, None
+        cid = self.cid
+        self.cid = (self.cid % 0xFFFE) + 1
+        dwords[0] = (dwords[0] & 0xFFFF) | (cid << 16)
+        self.b.write_mem(P.ASQ_OFF + self.sq_tail * 64, struct.pack("<16I", *dwords))
+        self.sq_tail = (self.sq_tail + 1) % self.qsize
+        self.pendentes.add(cid)
+        self.b.wr32(P.SQ0TDBL, self.sq_tail)
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            r = self._coleta()
+            if r is None:
+                time.sleep(0.002)
+            elif r[0] == cid:
+                return r[:3]
+            else:
+                self._inesperado(r, cid)  # cid continua pendente: so um enable libera a fila
+                return None, None, None
+        return None, None, None
+
+
+def le_mpinfo(nv, tentativas=12):
+    """Le o mpinfo com retentativas. Se uma tentativa estourou o tempo, a fila fica presa no comando
+    sem resposta; aqui (depois do programmer, antes da etapa destrutiva) o enable e permitido e a libera."""
+    d = None
+    for _ in range(tentativas):
+        if nv.pendentes:
+            nv.enable(timeout=20)
+        d = nv.get_mpinfo(0, verbose=False)
+        if d and any(d):
+            break
+        time.sleep(5)
+    return d
 
 try:
     with open(PACOTE) as _f:
@@ -271,7 +364,7 @@ def flash():
         print("Defina NETAC_CDEV (use scripts/linux/05-check.sh ou 06-run.sh).")
         sys.exit(2)
     be = P.VfioCdev(P.CDEV)
-    nv = P.Nvme(be)
+    nv = NvmeCid(be)
     print(f"estado inicial: {fmt(snap(nv))}")
     if snap(nv)[0] == ALL1:
         print("BAR0 ja le 0xFFFF...: faca um desligamento completo da energia antes de tentar.")
@@ -301,7 +394,11 @@ def flash():
              "A etapa destrutiva (BrandNew/rdisk) so ocorre depois, com outra confirmacao.",
              "GRAVAR LOADER E PROGRAMMER")
         nv.enable(timeout=20)
-        print("ToRecovery:", nv.to_recovery())
+        st = nv.to_recovery()
+        print("ToRecovery:", st)
+        if st is None:
+            # a fila fica presa nesse comando: o download do loader nem seria enviado
+            hold(nv, "ToRecovery sem resposta. Nada foi gravado.")
         time.sleep(2)
         if not P.flash_file(nv, path(LOADER)):
             hold(nv, "FALHOU a gravacao do loader.")
@@ -326,12 +423,7 @@ def flash():
     if ddr != 0:
         hold(nv, "FALHOU o treino de DDR. A etapa destrutiva NAO foi feita.")
     time.sleep(5)
-    d = None
-    for _ in range(12):
-        d = nv.get_mpinfo(0, verbose=False)
-        if d and any(d):
-            break
-        time.sleep(5)
+    d = le_mpinfo(nv)
     vistos = show_mpinfo(d, "pos_programmer")
     if vistos is None:
         hold(nv, "Sem mpinfo: nao da para conferir a NAND. A etapa destrutiva NAO foi feita.")

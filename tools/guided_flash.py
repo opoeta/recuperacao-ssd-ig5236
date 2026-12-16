@@ -267,60 +267,86 @@ def show_mpinfo(d, label):
     return achou
 
 
-def descarta_teclas():
-    """Enters digitados durante as esperas longas nao podem responder a proxima pergunta."""
-    try:
-        import termios
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
-    except Exception:
+class Terminal:
+    """Interface do fluxo com quem opera. O fluxo so conversa por estes 5 metodos; o registro
+    (log) continua saindo por print(), inclusive o do netac_pipeline, e quem roda o fluxo decide
+    para onde vai o stdout. Uma interface grafica implementa os mesmos metodos.
+
+      etapa(nome)               avisa em que etapa o fluxo entrou (ETAPAS); aqui nao mostra nada
+      confirmar(texto, frase)   pergunta BLOQUEANTE (sem keepalive); True so se digitou a frase
+      pedir_frase(texto, frase) mostra um pedido de frase e volta na hora (o fluxo faz o keepalive)
+      segurando(msg, codigo)    o fluxo entrou em hold: mostrar a mensagem e como encerrar
+      ler(timeout)              resposta digitada (sem espacos nas pontas), "" se so Enter, ou
+                                None se nada chegou em timeout segundos. Sem resposta possivel
+                                (terminal caiu), espera o timeout e devolve None: nunca aborta.
+
+    Regras para qualquer implementacao (a grafica, por socket, inclusive):
+      - etapa, pedir_frase e segurando voltam NA HORA: etapa("programmer") roda entre o loader e o
+        programmer, onde nao pode haver pausa, e outras rodam sem keepalive. Envio para uma janela
+        lenta vai por fila. O mesmo vale para o stdout do log: nunca um pipe que possa encher.
+      - ler respeita o timeout: dele dependem o keepalive (3 s) e o registro do hold.
+      - pedir_frase e segurando descartam respostas pendentes: um clique ou Enter antigo nao pode
+        responder a pergunta nova.
+      - confirmar devolve False se nao houver quem responda.
+      - Se um metodo levantar excecao, o Fluxo registra e segue como se nao houvesse resposta
+        (ver Fluxo._ui): uma interface que cai nunca derruba o processo que segura o disco."""
+
+    def etapa(self, nome):
         pass
 
+    def confirmar(self, texto, frase):
+        print("\n" + "=" * 64 + "\n" + texto)
+        try:
+            r = input(f"Para continuar, digite exatamente {frase} (Enter aborta): ")
+        except EOFError:
+            return False
+        return r.strip() == frase
 
-def hold(nv, msg, code=3):
-    print("\n" + msg)
-    print("Processo mantido ABERTO. Em outro terminal: lspci -nn -d 1dbe: ; sudo dmesg | tail")
-    print("Aperte Enter aqui para encerrar (isso fecha o dispositivo VFIO).")
-    descarta_teclas()
-    last = None
-    while True:
-        r, _, _ = select.select([sys.stdin], [], [], 5)
-        if r:
-            if sys.stdin.readline():
-                break
-            time.sleep(5)  # EOF (terminal caiu): segue segurando o dispositivo
-        s = snap(nv)
-        if s != last:
-            print(f"  [hold] {fmt(s)}")
-            last = s
-    sys.exit(code)
+    def pedir_frase(self, texto, frase):
+        print("\n" + "=" * 64 + "\n" + texto)
+        print(f"Digite exatamente {frase} e Enter (ABORTAR para desistir). Keepalive ativo.")
+        self._descarta_teclas()
+
+    def segurando(self, msg, codigo):
+        print("\n" + msg)
+        print("Processo mantido ABERTO. Em outro terminal: lspci -nn -d 1dbe: ; sudo dmesg | tail")
+        print("Aperte Enter aqui para encerrar (isso fecha o dispositivo VFIO).")
+        self._descarta_teclas()
+
+    def ler(self, timeout):
+        try:
+            r, _, _ = select.select([sys.stdin], [], [], timeout)
+            linha = sys.stdin.readline() if r else None
+        except (OSError, ValueError):  # EIO de um terminal que sumiu: igual a EOF
+            linha = ""
+        if linha is None:
+            return None
+        if not linha:  # EOF (terminal caiu): ninguem mais responde, mas o processo segue
+            time.sleep(timeout)
+            return None
+        return linha.strip()
+
+    @staticmethod
+    def _descarta_teclas():
+        """Enters digitados durante as esperas longas nao podem responder a proxima pergunta."""
+        try:
+            import termios
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        except Exception:
+            pass
 
 
-def gate(texto, frase):
-    print("\n" + "=" * 64 + "\n" + texto)
-    r = input(f"Para continuar, digite exatamente {frase} (Enter aborta): ").strip()
-    if r != frase:
-        print("Abortado."); sys.exit(0)
+# Etapas anunciadas por Fluxo, na ordem em que podem ocorrer.
+ETAPAS = ("verificacao", "identificacao", "loader", "programmer", "ddr_mpinfo",
+          "confirmacao_destrutiva", "destrutiva", "finalizacao")
 
 
-def gate_alive(nv, texto, frase):
-    """Como gate(), mas manda um mpinfo (so leitura) a cada 3 s para manter o controlador ativo."""
-    print("\n" + "=" * 64 + "\n" + texto)
-    print(f"Digite exatamente {frase} e Enter (ABORTAR para desistir). Keepalive ativo.")
-    descarta_teclas()
-    while True:
-        r, _, _ = select.select([sys.stdin], [], [], 3)
-        if r:
-            linha = sys.stdin.readline()
-            resp = linha.strip()
-            if resp == frase:
-                return
-            if resp:
-                hold(nv, "Abortado pelo usuario; o rdisk NAO foi gravado (loader/programmer ja foram).")
-            if not linha:
-                time.sleep(3)  # EOF: nao aborta, so mantem o keepalive
-        d = nv.get_mpinfo(0, verbose=False)
-        if d is None:
-            hold(nv, "O controlador parou de responder enquanto esperava a confirmacao.")
+class Encerra(BaseException):
+    """Fim do fluxo com um codigo de saida. BaseException: nao pode ser pego por 'except Exception'."""
+
+    def __init__(self, codigo):
+        super().__init__(codigo)
+        self.codigo = codigo
 
 
 def is_prog(ident):
@@ -351,138 +377,224 @@ def download_nsid0(nv, data, label):
     return True
 
 
-def flash():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "check"
-    if mode not in ("check", "run"):
-        print("uso: guided_flash.py [check|run]"); sys.exit(1)
-    if os.geteuid() != 0:
-        print("rode com sudo"); sys.exit(1)
-    if not verify():
-        print("Arquivos ausentes ou com hash diferente. Nada foi enviado ao SSD."); sys.exit(2)
-
+def abrir_dispositivo():
     if "NETAC_CDEV" not in os.environ:
         print("Defina NETAC_CDEV (use scripts/linux/05-check.sh ou 06-run.sh).")
-        sys.exit(2)
-    be = P.VfioCdev(P.CDEV)
-    nv = NvmeCid(be)
-    print(f"estado inicial: {fmt(snap(nv))}")
-    if snap(nv)[0] == ALL1:
-        print("BAR0 ja le 0xFFFF...: faca um desligamento completo da energia antes de tentar.")
-        sys.exit(2)
-    ident = identify_once(nv, "inicio")
-    if not ident:
-        print("sem identidade no inicio. Nada foi gravado."); sys.exit(3)
-    rom = "MN-5236" in ident[1] or "SSD-5236" in ident[0]
-    if mode == "check":
-        print(f"\nModo check: nada foi gravado. ROM mode: {rom}")
-        return
-    if not rom and not prog_parado(ident):
-        print(f"\nEste disco NAO esta em ROM mode nem parado no programmer (SN={ident[0]!r} MN={ident[1]!r}).\n"
-              "Pode ser um SSD saudavel. Nada foi gravado.")
-        sys.exit(4)
+        raise Encerra(2)
+    return NvmeCid(P.VfioCdev(P.CDEV))
 
-    estado["nv"] = nv  # daqui em diante, qualquer erro inesperado vira hold
-    nand = next((k for k, v in MFR.items() if v == PK["nand"]), None)
 
-    # ---- etapa 1: ToRecovery + loader ----
-    if rom:
-        gate("ETAPAS 1 e 2 (SEM PAUSA ENTRE ELAS): ToRecovery (0xF7), GRAVAR loader.fw e depois\n"
-             f"GRAVAR {PROG} (pacote para NAND {PK['nand']}).\n"
-             "O controlador volta ao ROM se ficar parado entre as duas etapas, entao nao ha como pausar.\n"
-             f"Se a NAND nao for {PK['nand']}, o disco pode sumir do barramento.\n"
-             "Evidencia: marcacao NTEF na NAND, PN e data do QC (nao e prova).\n"
-             "A etapa destrutiva (BrandNew/rdisk) so ocorre depois, com outra confirmacao.",
-             "GRAVAR LOADER E PROGRAMMER")
+class Fluxo:
+    """O fluxo de recuperacao, sem saber quem opera. 'ui' segue a interface descrita em Terminal;
+    'abrir' devolve o objeto Nvme (o dispositivo real, ou um controlador simulado).
+    O keepalive e o tempo entre loader e programmer ficam aqui, nunca na interface."""
+
+    def __init__(self, ui, abrir=abrir_dispositivo):
+        self.ui, self.abrir = ui, abrir
+        self.nv = None
+        self.armado = False  # depois da checagem de identidade, qualquer erro inesperado vira hold
+        self.etapa_atual = None
+        self._falhas_ui = set()
+
+    def _ui(self, metodo, *args, padrao=None):
+        """Chama a interface. Se ela levantar excecao, registra (uma vez por metodo) e devolve
+        'padrao': a interface caindo nao pode derrubar o processo que segura o dispositivo.
+        Para 'ler', espera o timeout antes de devolver None, para o laco nao girar sem pausa."""
+        try:
+            return getattr(self.ui, metodo)(*args)
+        except Exception as e:
+            if metodo not in self._falhas_ui:
+                self._falhas_ui.add(metodo)
+                print(f"[interface] {metodo} falhou ({type(e).__name__}: {e}); o fluxo segue sem resposta dela")
+            if metodo == "ler":
+                time.sleep(args[0])
+            return padrao
+
+    def executar(self, modo):
+        """Roda 'check' ou 'run' e devolve o codigo de saida (0 = ok ou abortado antes de gravar)."""
+        try:
+            self._executar(modo)
+            return 0
+        except Encerra as e:
+            return e.codigo
+        except Exception:
+            if not self.armado:
+                raise
+            traceback.print_exc()
+            try:
+                self.hold("ERRO inesperado (veja acima).")
+            except Encerra as e:
+                return e.codigo
+
+    def _etapa(self, nome):
+        self.etapa_atual = nome
+        self._ui("etapa", nome)
+
+    def hold(self, msg, codigo=3):
+        """Mantem o dispositivo aberto (ele morre quando o processo que o segura termina) ate
+        quem opera responder; enquanto isso, registra mudancas nos registradores. Sem interface
+        que responda, segura para sempre (so o corte de energia resolve, como antes)."""
+        if self._ui("segurando", msg, codigo, padrao=False) is False:
+            print("\n" + msg)  # a interface nao mostrou a mensagem: ao menos o log a registra
+        last = None
+        while self._ui("ler", 5) is None:
+            s = snap(self.nv)
+            if s != last:
+                print(f"  [hold] {fmt(s)}")
+                last = s
+        raise Encerra(codigo)
+
+    def gate(self, texto, frase):
+        if self._ui("confirmar", texto, frase, padrao=False) is not True:
+            print("Abortado.")
+            raise Encerra(0)
+
+    def gate_alive(self, texto, frase):
+        """Como gate(), mas manda um mpinfo (so leitura) a cada 3 s para manter o controlador ativo.
+        So Enter, ou terminal caido, nao abortam; qualquer outro texto aborta em hold.
+        Sem a frase exata, a etapa destrutiva nunca comeca, nem com a interface fora do ar."""
+        self._ui("pedir_frase", texto, frase)
+        while True:
+            resp = self._ui("ler", 3)
+            if resp == frase:
+                return
+            if resp:
+                self.hold("Abortado pelo usuario; o rdisk NAO foi gravado (loader/programmer ja foram).")
+            if self.nv.get_mpinfo(0, verbose=False) is None:
+                self.hold("O controlador parou de responder enquanto esperava a confirmacao.")
+
+    def _executar(self, modo):
+        hold = self.hold
+        self._etapa("verificacao")
+        if not verify():
+            print("Arquivos ausentes ou com hash diferente. Nada foi enviado ao SSD.")
+            raise Encerra(2)
+
+        self._etapa("identificacao")
+        nv = self.nv = self.abrir()
+        print(f"estado inicial: {fmt(snap(nv))}")
+        if snap(nv)[0] == ALL1:
+            print("BAR0 ja le 0xFFFF...: faca um desligamento completo da energia antes de tentar.")
+            raise Encerra(2)
+        ident = identify_once(nv, "inicio")
+        if not ident:
+            print("sem identidade no inicio. Nada foi gravado.")
+            raise Encerra(3)
+        rom = "MN-5236" in ident[1] or "SSD-5236" in ident[0]
+        if modo == "check":
+            print(f"\nModo check: nada foi gravado. ROM mode: {rom}")
+            return
+        if not rom and not prog_parado(ident):
+            print(f"\nEste disco NAO esta em ROM mode nem parado no programmer (SN={ident[0]!r} MN={ident[1]!r}).\n"
+                  "Pode ser um SSD saudavel. Nada foi gravado.")
+            raise Encerra(4)
+
+        self.armado = True
+        nand = next((k for k, v in MFR.items() if v == PK["nand"]), None)
+
+        # ---- etapa 1: ToRecovery + loader ----
+        if rom:
+            self._etapa("loader")
+            self.gate("ETAPAS 1 e 2 (SEM PAUSA ENTRE ELAS): ToRecovery (0xF7), GRAVAR loader.fw e depois\n"
+                      f"GRAVAR {PROG} (pacote para NAND {PK['nand']}).\n"
+                      "O controlador volta ao ROM se ficar parado entre as duas etapas, entao nao ha como pausar.\n"
+                      f"Se a NAND nao for {PK['nand']}, o disco pode sumir do barramento.\n"
+                      "Evidencia: marcacao NTEF na NAND, PN e data do QC (nao e prova).\n"
+                      "A etapa destrutiva (BrandNew/rdisk) so ocorre depois, com outra confirmacao.",
+                      "GRAVAR LOADER E PROGRAMMER")
+            nv.enable(timeout=20)
+            st = nv.to_recovery()
+            print("ToRecovery:", st)
+            if st is None:
+                # a fila fica presa nesse comando: o download do loader nem seria enviado
+                hold("ToRecovery sem resposta. Nada foi gravado.")
+            time.sleep(2)
+            if not P.flash_file(nv, path(LOADER)):
+                hold("FALHOU a gravacao do loader.")
+            print("\n[pos-loader] SEM mexer no CC: um unico Identify, esperando ate 150 s pela resposta...")
+            ident = settle(nv, "pos-loader", maxs=150)
+            if ident is None:
+                hold("Sem resposta depois do loader.")
+
+        # ---- etapa 2: programmer ----
+        if not is_prog(ident):
+            self._etapa("programmer")
+            print(f"\nETAPA 2 (sem pausa; ja confirmada no inicio): gravando {PROG}")
+            if not P.flash_file(nv, path(PROG)):
+                hold("FALHOU a gravacao do programmer.")
+            ident = settle(nv, "pos-programmer", maxs=150)
+            if not ident or not is_prog(ident):
+                hold("Sem identidade de programmer depois do commit (veja o log).")
+
+        # ---- DDR + mpinfo ----
+        self._etapa("ddr_mpinfo")
         nv.enable(timeout=20)
-        st = nv.to_recovery()
-        print("ToRecovery:", st)
-        if st is None:
-            # a fila fica presa nesse comando: o download do loader nem seria enviado
-            hold(nv, "ToRecovery sem resposta. Nada foi gravado.")
-        time.sleep(2)
-        if not P.flash_file(nv, path(LOADER)):
-            hold(nv, "FALHOU a gravacao do loader.")
-        print("\n[pos-loader] SEM mexer no CC: um unico Identify, esperando ate 150 s pela resposta...")
-        ident = settle(nv, "pos-loader", maxs=150)
-        if ident is None:
-            hold(nv, "Sem resposta depois do loader.")
-
-    # ---- etapa 2: programmer ----
-    if not is_prog(ident):
-        print(f"\nETAPA 2 (sem pausa; ja confirmada no inicio): gravando {PROG}")
-        if not P.flash_file(nv, path(PROG)):
-            hold(nv, "FALHOU a gravacao do programmer.")
-        ident = settle(nv, "pos-programmer", maxs=150)
-        if not ident or not is_prog(ident):
-            hold(nv, "Sem identidade de programmer depois do commit (veja o log).")
-
-    # ---- DDR + mpinfo ----
-    nv.enable(timeout=20)
-    ddr = nv.admin(0xE4, cdw12=3, cdw14=GRIT, cdw15=INNO, timeout=30)
-    print("DDR eye:", ddr)
-    if ddr != 0:
-        hold(nv, "FALHOU o treino de DDR. A etapa destrutiva NAO foi feita.")
-    time.sleep(5)
-    d = le_mpinfo(nv)
-    vistos = show_mpinfo(d, "pos_programmer")
-    if vistos is None:
-        hold(nv, "Sem mpinfo: nao da para conferir a NAND. A etapa destrutiva NAO foi feita.")
-    outros = (vistos & set(MFR)) - {nand}
-    if outros and nand not in vistos:
-        hold(nv, f"NAND {', '.join(MFR[c] for c in outros)} nao combina com o pacote {PK['nand']}. "
+        ddr = nv.admin(0xE4, cdw12=3, cdw14=GRIT, cdw15=INNO, timeout=30)
+        print("DDR eye:", ddr)
+        if ddr != 0:
+            hold("FALHOU o treino de DDR. A etapa destrutiva NAO foi feita.")
+        time.sleep(5)
+        d = le_mpinfo(nv)
+        vistos = show_mpinfo(d, "pos_programmer")
+        if vistos is None:
+            hold("Sem mpinfo: nao da para conferir a NAND. A etapa destrutiva NAO foi feita.")
+        outros = (vistos & set(MFR)) - {nand}
+        if outros and nand not in vistos:
+            hold(f"NAND {', '.join(MFR[c] for c in outros)} nao combina com o pacote {PK['nand']}. "
                  "A etapa destrutiva NAO foi feita.")
-    frase, alerta = "APAGAR E GRAVAR RDISK", f"NAND conferida pelo mpinfo: {PK['nand']}."
-    if vistos & set(MFR) != {nand}:
-        frase = "APAGAR SEM CONFIRMAR A NAND"
-        alerta = f"ATENCAO: o mpinfo NAO confirmou NAND {PK['nand']}. So continue com prova fisica do chip."
+        frase, alerta = "APAGAR E GRAVAR RDISK", f"NAND conferida pelo mpinfo: {PK['nand']}."
+        if vistos & set(MFR) != {nand}:
+            frase = "APAGAR SEM CONFIRMAR A NAND"
+            alerta = f"ATENCAO: o mpinfo NAO confirmou NAND {PK['nand']}. So continue com prova fisica do chip."
 
-    # ---- etapa 3: destrutiva ----
-    gate_alive(nv, "ETAPA 3 (SEM VOLTA): BrandNew + RemoveCheck, gravar rdisk, CONF, commit 0x19,\n"
-         "SmartClean e BrandNew final. Todos os dados antigos serao perdidos.\n" + alerta, frase)
+        # ---- etapa 3: destrutiva ----
+        self._etapa("confirmacao_destrutiva")
+        self.gate_alive("ETAPA 3 (SEM VOLTA): BrandNew + RemoveCheck, gravar rdisk, CONF, commit 0x19,\n"
+                        "SmartClean e BrandNew final. Todos os dados antigos serao perdidos.\n" + alerta, frase)
+        self._etapa("destrutiva")
 
-    def vendor(nome, opcode, cdw12=0):
-        st = nv.admin(opcode, cdw12=cdw12, cdw14=GRIT, cdw15=INNO, timeout=60)
-        print(f"{nome}: {st}")
-        return st == 0
+        def vendor(nome, opcode, cdw12=0):
+            st = nv.admin(opcode, cdw12=cdw12, cdw14=GRIT, cdw15=INNO, timeout=60)
+            print(f"{nome}: {st}")
+            return st == 0
 
-    nv.enable(timeout=20)
-    for nome, cdw12 in (("BrandNew", 1), ("RemoveCheck", 5)):
-        if not vendor(nome, 0xE4, cdw12):
-            hold(nv, f"FALHOU {nome}. O rdisk NAO foi gravado.")
-    time.sleep(2)
-    with open(path(RDISK), "rb") as f:
-        data = f.read()
-    nv.enable(timeout=20)
-    if not download_nsid0(nv, data, "rdisk"):
-        hold(nv, "FALHOU o download do rdisk.")
-    if data[:4] == b"CMFG":
-        conf, _ = P.cmfg_conf_page(data)
-        if not conf:
-            hold(nv, "rdisk CMFG sem pagina CONF. Commit NAO enviado.")
-        st = nv.set_fwconfig(conf)
-        print("CONF 0xE5:", st)
+        nv.enable(timeout=20)
+        for nome, cdw12 in (("BrandNew", 1), ("RemoveCheck", 5)):
+            if not vendor(nome, 0xE4, cdw12):
+                hold(f"FALHOU {nome}. O rdisk NAO foi gravado.")
+        time.sleep(2)
+        with open(path(RDISK), "rb") as f:
+            data = f.read()
+        nv.enable(timeout=20)
+        if not download_nsid0(nv, data, "rdisk"):
+            hold("FALHOU o download do rdisk.")
+        if data[:4] == b"CMFG":
+            conf, _ = P.cmfg_conf_page(data)
+            if not conf:
+                hold("rdisk CMFG sem pagina CONF. Commit NAO enviado.")
+            st = nv.set_fwconfig(conf)
+            print("CONF 0xE5:", st)
+            if st != 0:
+                hold("FALHOU a gravacao da pagina CONF. Commit NAO enviado.")
+        time.sleep(3)
+        st = nv.admin(0x10, cdw10=0x19, nsid=0, timeout=180)
+        print("commit 0x19 ->", st)
         if st != 0:
-            hold(nv, "FALHOU a gravacao da pagina CONF. Commit NAO enviado.")
-    time.sleep(3)
-    st = nv.admin(0x10, cdw10=0x19, nsid=0, timeout=180)
-    print("commit 0x19 ->", st)
-    if st != 0:
-        hold(nv, "FALHOU o commit do rdisk.")
-    wait_reset(nv, "pos-rdisk", maxs=60)
-    print("pos-rdisk:", identify_once(nv, "pos-rdisk"))
-    nv.enable(timeout=20)
-    falhou = [n for n, op, c in (("SmartClean", 0xD0, 0), ("BrandNew", 0xE4, 1)) if not vendor(n, op, c)]
-    final = identify_once(nv, "final")
-    print("IDENT FINAL:", final)
-    if not final:
-        falhou.append("Identify final")
-    energia = "desligue o PC e corte a energia (chave da fonte) por ~30 s. Reiniciar NAO basta."
-    if falhou:
-        hold(nv, f"rdisk gravado, mas FALHOU: {', '.join(falhou)}. Guarde o log. Depois " + energia, 5)
-    hold(nv, "FIM. AGORA: " + energia, 0)
+            hold("FALHOU o commit do rdisk.")
 
-
-estado = {}
+        self._etapa("finalizacao")
+        wait_reset(nv, "pos-rdisk", maxs=60)
+        print("pos-rdisk:", identify_once(nv, "pos-rdisk"))
+        nv.enable(timeout=20)
+        falhou = [n for n, op, c in (("SmartClean", 0xD0, 0), ("BrandNew", 0xE4, 1)) if not vendor(n, op, c)]
+        final = identify_once(nv, "final")
+        print("IDENT FINAL:", final)
+        if not final:
+            falhou.append("Identify final")
+        energia = "desligue o PC e corte a energia (chave da fonte) por ~30 s. Reiniciar NAO basta."
+        if falhou:
+            hold(f"rdisk gravado, mas FALHOU: {', '.join(falhou)}. Guarde o log. Depois " + energia, 5)
+        hold("FIM. AGORA: " + energia, 0)
 
 
 class SemQuebra:
@@ -509,13 +621,12 @@ def main():
     for nome in ("SIGINT", "SIGHUP", "SIGQUIT", "SIGTERM", "SIGTSTP"):
         if hasattr(signal, nome):
             signal.signal(getattr(signal, nome), signal.SIG_IGN)
-    try:
-        flash()
-    except Exception:
-        if "nv" not in estado:
-            raise
-        traceback.print_exc()
-        hold(estado["nv"], "ERRO inesperado (veja acima).")
+    modo = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if modo not in ("check", "run"):
+        print("uso: guided_flash.py [check|run]"); sys.exit(1)
+    if os.geteuid() != 0:
+        print("rode com sudo"); sys.exit(1)
+    sys.exit(Fluxo(Terminal()).executar(modo))
 
 
 if __name__ == "__main__":

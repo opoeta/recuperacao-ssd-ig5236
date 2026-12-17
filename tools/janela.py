@@ -459,22 +459,19 @@ class Janela(Adw.ApplicationWindow):
         topo = Gtk.Box(spacing=10)
         self.icone_acao = Gtk.Image(icon_name="content-loading-symbolic", pixel_size=24)
         self.titulo_acao = rotulo(classes=("heading",), hexpand=True)
-        self.b_detalhes = Gtk.ToggleButton(label="Detalhes", active=False, valign=Gtk.Align.CENTER,
-                                           tooltip_text="Mostrar ou esconder o registro desta ação")
         self.b_extra = self._botao("", lambda: self._extra and self._extra(), "suggested-action", visible=False)
         self.b_repetir = self._botao("Tentar de novo", lambda: self._repetir and self._repetir(), visible=False)
         self.b_fechar_acao = self._botao("Fechar", lambda: self.revela_acao.set_reveal_child(False), visible=False)
         for w in (self.icone_acao, self.titulo_acao):
             topo.append(w)
         botoes = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        for w in (self.b_detalhes, self.b_repetir, self.b_extra, self.b_fechar_acao):
+        for w in (self.b_repetir, self.b_extra, self.b_fechar_acao):
             botoes.append(w)
         self.texto_acao = rotulo(visible=False)
         self.barra_acao = Gtk.ProgressBar()
         self.barra_acao.update_property([Gtk.AccessibleProperty.LABEL], ["Andamento da ação"])
         self.visor_acao = VisorRegistro(compacto=True, altura=130)
-        self.visor_acao.set_visible(False)
-        self.b_detalhes.connect("toggled", lambda b: self.visor_acao.set_visible(b.get_active()))
+        self.visor_acao.set_visible(False)  # aparece sozinho quando a acao escreve algo
         for w in (topo, self.texto_acao, self.barra_acao, self.visor_acao, botoes):
             caixa.append(w)
         self.revela_acao.set_child(caixa)
@@ -509,6 +506,7 @@ class Janela(Adw.ApplicationWindow):
             b.set_visible(False)
         self.barra_acao.set_visible(True)
         self.visor_acao.limpar()
+        self._mostra_visor_acao()
         self.revela_acao.set_reveal_child(True)
         inicio = time.monotonic()
 
@@ -554,7 +552,12 @@ class Janela(Adw.ApplicationWindow):
         novas = [t for t in novas if J.progresso_da_linha(t) is None]
         if novas:
             self.visor_acao.acrescentar([(t, J.classifica(t)) for t in novas])
+        self._mostra_visor_acao()
         return False
+
+    def _mostra_visor_acao(self):
+        """O registro da acao fica sempre a vista quando tem algo; vazio, some (nada de caixa preta)."""
+        self.visor_acao.set_visible(bool(self.visor_acao.linhas))
 
     def _acao_pronta(self, descricao, r, ao_ok, ao_fim, passo):
         self._ocupado = False
@@ -577,7 +580,7 @@ class Janela(Adw.ApplicationWindow):
                 self.visor_acao.acrescentar([(t, J.classifica(t)) for t in r["log"][-20:]
                                              if (t, J.classifica(t)) not in self.visor_acao.linhas
                                              and J.progresso_da_linha(t) is None])
-                self.b_detalhes.set_active(True)
+                self._mostra_visor_acao()
             if passo:
                 (self.falhas.discard if tipo == "ok" else self.falhas.add)(passo)
             if tipo == "ok" and ao_ok:
@@ -1163,7 +1166,7 @@ class Janela(Adw.ApplicationWindow):
         texto = r["dados"].get("texto")
         if isinstance(texto, str) and texto.strip():
             self.visor_acao.acrescentar([(l, J.classifica(l)) for l in texto.splitlines()])
-            self.b_detalhes.set_active(True)
+            self._mostra_visor_acao()
 
     def _relatorio(self):
         def fim(r):

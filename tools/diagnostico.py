@@ -196,11 +196,18 @@ def _dispositivos(sysfs, dev, proc):
         vfs = _lista(os.path.join(d, "vfio-dev"))
         cdev = os.path.join(dev, "vfio/devices", vfs[0]) if vfs else None
         grupo = _alvo(os.path.join(d, "iommu_group"))
+        driver = _alvo(os.path.join(d, "driver"))
+        ps = (_le(os.path.join(d, "power_state")) or "").lower()
+        # Firmware travado: fora do ROM mode, sem driver, com o driver nvme carregado (ele tentou ligar
+        # o SSD no boot e desistiu: "Device not ready"). Este metodo nao alcanca esse SSD.
+        travado = (did != ID_ROM and driver is None and ps not in ("d3cold", "unknown")
+                   and os.path.isdir(os.path.join(sysfs, "module", "nvme")))
         achados.append({
             "endereco": end,
             "id": "%04x:%s" % (VENDOR, "%04x" % did if did is not None else "????"),
             "driver": _alvo(os.path.join(d, "driver")),
             "rom_mode": did == ID_ROM,
+            "travado": travado,
             "porta": porta,
             "power_state": _le(os.path.join(d, "power_state")),
             "grupo_iommu": grupo,
@@ -224,6 +231,7 @@ def dispositivos(sysfs="/sys", dev="/dev", proc="/proc"):
       power_state, grupo_iommu, grupo_iommu_outros, nvme (ex.: "nvme1" ou None), modelo, serial,
       firmware_rev, blocos [{"nome","tamanho_bytes","montagens":[...]}], montado (bool),
       montagens_conferidas (False se /proc/self/mountinfo nao pode ser lido),
+      travado (fora do ROM mode, sem driver e com o nvme carregado: o firmware nao fica pronto),
       cdev ("/dev/vfio/devices/vfioN" ou None) e cdev_existe."""
     try:
         return _dispositivos(sysfs, dev, proc)
@@ -351,18 +359,29 @@ def _i_dispositivo(c):
                      "NETAC_DEV=<endereço PCI>.")
     d = devs[0]
     porta = ", porta %s" % d["porta"] if d["porta"] else ""
+    if d.get("travado"):
+        return _item("dispositivo", "erro", TRAVADO + " (%s%s, sem driver: o sistema tentou usar o SSD e "
+                     "ele não ficou pronto.)" % (_descreve(d), porta),
+                     "Corte a energia: desligue, tire da tomada por 30 s e ligue. Se continuar assim, o SSD só "
+                     "entra em ROM mode forçado pelo hardware, o que este aplicativo não faz.")
     if d["rom_mode"]:
         return _item("dispositivo", "ok", "SSD encontrado, em modo de recuperação (%s em ROM mode%s)." %
                      (_descreve(d), porta))
     if d["id"].endswith("%04x" % ID_NORMAL):
-        return _item("dispositivo", "aviso", "Este SSD parece já estar com o firmware completo, e não em modo de "
-                     "recuperação. (%s%s; o ROM mode é 1dbe:5636.)" % (_descreve(d), porta),
+        return _item("dispositivo", "aviso", "Este SSD tem a identificação do firmware completo, e não a do modo de "
+                     "recuperação (ROM mode). Se ele não aparecia como disco, o firmware dele pode estar travado: a "
+                     "verificação confirma, sem gravar nada. (%s%s; o ROM mode é 1dbe:5636.)" % (_descreve(d), porta),
                      "O disco provavelmente JÁ está com firmware. Confira com: sudo nvme list. "
                      "Se mostra a capacidade real, este guia não se aplica.")
     return _item("dispositivo", "aviso", "O SSD encontrado tem uma identificação diferente da esperada. "
                  "(%s%s; o ROM mode visto até hoje é 1dbe:5636.)" % (_descreve(d), porta),
                  "Não prossiga sem ter certeza do que é este dispositivo.")
 
+
+TRAVADO = ("Este SSD não ficou pronto ao ligar: o firmware dele trava ao iniciar. Ele não está em modo de "
+           "recuperação (ROM mode), e este aplicativo só recupera a partir desse modo. Corte a energia "
+           "(desligue, tire da tomada por 30 segundos e ligue) e verifique de novo. Se continuar assim, "
+           "este aplicativo não consegue recuperá-lo.")
 
 _PIOR = {"ok": 0, "info": 1, "aviso": 2, "erro": 3}
 
@@ -398,6 +417,9 @@ def _driver_de(d):
     if drv == "nvme":
         return ("info", "O SSD ainda está no uso normal do sistema: falta prepará-lo. (%s no driver nvme%s.)" %
                 (e, ", %s" % d["nvme"] if d["nvme"] else ""), preparar)
+    if d.get("travado"):
+        return ("erro", "Não prepare este SSD: o firmware dele não fica pronto (veja o item SSD InnoGrit). "
+                "(%s, sem driver.)" % e, "Corte a energia e verifique de novo.")
     if drv is None:
         return ("aviso", "O SSD ainda não foi preparado. Use o botão de preparar o SSD. (%s, sem driver.)" % e,
                 preparar)

@@ -331,13 +331,14 @@ class Modelo:
           "falhou"           qualquer outro codigo diferente de 0
           "check_rom"        check ok, SSD em ROM mode (pode recuperar)
           "check_programmer" check ok, SSD parado no programmer (tambem pode recuperar)
-          "check_saudavel"   check ok, mas o SSD nao esta em ROM mode: nada a recuperar"""
+          "check_saudavel"   check ok, mas o SSD nao esta em ROM mode: nada a recuperar
+          "check_travado"    o SSD nao ficou pronto (firmware travado): este metodo nao o alcanca"""
         if self.codigo is None:
             return None
         if self.codigo == 5:
             return "parcial"
         if self.codigo != 0:
-            return "falhou"
+            return "check_travado" if self.modo == "check" and check_travado(self.linhas) else "falhou"
         if self.modo == "check":
             return {"rom": "check_rom", "programmer": "check_programmer"}.get(estado_do_check(self.linhas),
                                                                               "check_saudavel")
@@ -1059,6 +1060,10 @@ def situacao_dispositivo(d):
         s["estado"] = "Endereço PCI não reconhecido."
         return s
     s["aceitar_id"] = d.get("id") != ID_ROM
+    if d.get("travado"):
+        s["estado"] = ("Firmware travado: o SSD não ficou pronto ao ligar e não está em ROM mode. Este aplicativo "
+                       "não consegue recuperá-lo assim. Corte a energia e verifique de novo.")
+        return s  # sem "Preparar": nao ha o que preparar
     if d.get("driver") == "vfio-pci":
         s["acoes"] = ("desfazer",)
         s["pronto"] = bool(d.get("cdev")) and d.get("cdev_existe") is not False
@@ -1086,6 +1091,11 @@ def identidade_do_check(linhas):
         if m:
             return m.group(1), m.group(2), m.group(3) or ""
     return None
+
+
+def check_travado(linhas):
+    """O check nao conseguiu nem ligar o controlador (CC.EN=1 sem CSTS.RDY): firmware travado."""
+    return any("enable -> timeout" in t or "sem identidade no inicio" in t for t, _ in linhas)
 
 
 def estado_do_check(linhas):
@@ -1129,7 +1139,11 @@ class RegraRun:
             self.visto = (dev, "falhou")
             return False
         estado = estado_do_check(modelo.linhas) if modelo.codigo == 0 else None
-        self.visto = (dev, estado or "falhou")
+        if estado is None and check_travado(modelo.linhas):
+            estado_visto = "travado"
+        else:
+            estado_visto = estado or "falhou"
+        self.visto = (dev, estado_visto)
         if estado in ("rom", "programmer"):
             self.liberado, self.ident = dev, identidade_do_check(modelo.linhas)
             return True
@@ -1148,6 +1162,10 @@ class RegraRun:
                         "(programmer). Pode recuperar: o processo continua de onde parou.")
             return "Verificação concluída: o SSD está em ROM mode. Pode recuperar."
         if self.visto and self.visto[0] == dev:
+            if self.visto[1] == "travado":
+                return ("Este SSD não ficou pronto: o firmware dele trava ao iniciar e ele não está em ROM mode. "
+                        "Nada foi gravado. Corte a energia (tire da tomada por 30 s) e verifique de novo; se "
+                        "continuar assim, este aplicativo não consegue recuperá-lo.")
             if self.visto[1] == "saudavel":
                 return ("Este SSD NÃO está em ROM mode: ele parece saudável e não há o que recuperar. "
                         "Nada foi gravado. Se for o disco errado, escolha outro.")
@@ -1202,6 +1220,11 @@ DESFECHOS = {
     "check_programmer": ("Verificação concluída: SSD parado no programmer",
                          "Nada foi gravado. A recuperação pode continuar de onde parou."),
     "check_saudavel": ("Este SSD não está em ROM mode", "Ele parece saudável: não há o que recuperar. Nada foi gravado."),
+    "check_travado": ("O SSD não ficou pronto (firmware travado)",
+                      "Nada foi gravado. Ele não está em ROM mode, e este aplicativo só recupera a partir desse modo. "
+                      "Corte a energia (desligue, tire da tomada por 30 segundos e ligue) e verifique de novo. "
+                      "Se continuar assim, o SSD precisa ser forçado ao ROM mode no hardware, o que este "
+                      "aplicativo não faz."),
 }
 
 

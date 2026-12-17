@@ -167,6 +167,12 @@ class Etapas(unittest.TestCase):
         self.assertEqual(fim(0, "check", bom), "check_saudavel")
         self.assertEqual(fim(0, "check", []), "check_saudavel")
         self.assertEqual(fim(3, "check", rom), "falhou")
+        # o caso real visto num SSD 1dbe:5236 que nunca fica pronto
+        travado = ["estado inicial: CAP=0x00000030a2030fff VS=0x00010400 CC=0x00000000 CSTS=0x00000000",
+                   "[inicio] enable -> timeout CSTS=0x00000000 em 30.0s", "sem identidade no inicio. Nada foi gravado."]
+        self.assertEqual(fim(3, "check", travado), "check_travado")
+        self.assertEqual(fim(3, "run", travado), "falhou")
+        self.assertIn("ROM mode", J.DESFECHOS["check_travado"][1])
         # um hold com codigo 0 num check, ou sem o texto do fim, nao e "gravacao concluida"
         m = conectado(modo="check")
         m.aplicar(pedido(1, 1, "hold", codigo=0, texto="FIM. AGORA: x"))
@@ -175,7 +181,7 @@ class Etapas(unittest.TestCase):
         m.aplicar(pedido(1, 1, "hold", codigo=3, texto="FALHOU; FIM. AGORA nao"))
         self.assertFalse(m.fim_gravacao)
         self.assertEqual(set(J.DESFECHOS), {"concluida", "desistiu", "parcial", "falhou", "check_rom",
-                                            "check_programmer", "check_saudavel"})
+                                            "check_programmer", "check_saudavel", "check_travado"})
 
 
 class Pedidos(unittest.TestCase):
@@ -986,6 +992,23 @@ class DoDiagnosticoAosBotoes(unittest.TestCase):
         self.assertIn("NÃO execute", J.TEXTO_FIRMWARE)
         self.assertTrue(J.URL_FIRMWARE.startswith("https://"))
 
+
+
+class SsdTravado(unittest.TestCase):
+    def test_sem_preparar_e_com_explicacao(self):
+        d = {"endereco": "0000:77:00.0", "id": "1dbe:5236", "driver": None, "travado": True,
+             "montado": False, "montagens_conferidas": True, "blocos": []}
+        s = J.situacao_dispositivo(d)
+        self.assertNotIn("preparar", s["acoes"])
+        self.assertIn("Firmware travado", s["estado"])
+        d["travado"] = False  # o mesmo SSD sem o sinal de travado continua oferecendo (com o aviso de ID)
+        self.assertIn("preparar", J.situacao_dispositivo(d)["acoes"])
+
+    def test_regra_explica_o_check_travado(self):
+        r = J.RegraRun()
+        r.visto = ("0000:77:00.0", "travado")
+        self.assertIn("não ficou pronto", r.motivo("0000:77:00.0"))
+        self.assertFalse(r.pode("0000:77:00.0"))
 
 
 class PassoDoSsd(unittest.TestCase):

@@ -1605,7 +1605,7 @@ class Janela(Adw.ApplicationWindow):
         self.linha_check.set_subtitle(self.regra.motivo(dev) if dev else "Escolha um SSD acima.")
         visto = self.regra.visto[1] if self.regra.visto and self.regra.visto[0] == dev else None
         icone, classe = (("object-select-symbolic", "success") if pode else
-                         ("dialog-warning-symbolic", "warning") if visto in ("saudavel", "falhou") else
+                         ("dialog-warning-symbolic", "warning") if visto in ("saudavel", "falhou", "travado") else
                          ("dialog-information-symbolic", "dim-label"))
         self.icone_check.set_from_icon_name(icone)
         self.icone_check.set_css_classes([classe])

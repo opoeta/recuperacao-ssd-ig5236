@@ -506,6 +506,25 @@ class TestDispositivo(Base):
         self.assertEqual(r["estado"], "aviso")
         self.assertIn("pci-stub", r["detalhe"])
 
+    def test_firmware_travado(self):
+        # 1dbe:5236 sem driver, com o nvme carregado: o nvme tentou no boot e desistiu (Device not ready)
+        self.a.ssd(device="0x5236", driver=None, ctrl=None, modelo=None)
+        os.makedirs(self.a.p("sys/module/nvme"))
+        (d,) = self.devs()
+        self.assertTrue(d["travado"])
+        r = self.rodar()
+        self.assertEqual(r["dispositivo"]["estado"], "erro")
+        self.assertIn("não ficou pronto", r["dispositivo"]["detalhe"])
+        self.assertIn("ROM mode", r["dispositivo"]["detalhe"])
+        self.assertEqual(r["driver"]["estado"], "erro")
+        self.assertIn("Não prepare", r["driver"]["detalhe"])
+
+    def test_rom_sem_driver_nao_e_travado(self):
+        self.a.ssd(driver=None)
+        os.makedirs(self.a.p("sys/module/nvme"))
+        self.assertFalse(self.devs()[0]["travado"])
+        self.assertEqual(self.estado("driver"), "aviso")
+
     def test_d3cold(self):
         self.a.ssd(driver="vfio-pci", power="D3cold")
         r = self.rodar()["driver"]

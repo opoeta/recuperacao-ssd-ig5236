@@ -1362,6 +1362,13 @@ def passos_preparacao(itens, devs=(), falhas=(), instalado=None, fw_embutido=Fal
         ruins = [i for i in vistos if i.get("estado") in ("aviso", "erro")]
         if pid == "vfio":
             prontos = [d for d in devs if situacao_dispositivo(d)["pronto"]]
+            travados = [d for d in devs if isinstance(d, dict) and d.get("travado")]
+            if not prontos and travados and len(travados) == len(devs):
+                saida.append({"id": pid, "titulo": titulo, "texto": texto, "estado": "bloqueado", "acao": None,
+                              "incluido": False,
+                              "detalhe": "o SSD está com o firmware travado e não está em ROM mode: não há o que "
+                                         "preparar. Veja o Diagnóstico."})
+                continue
             estado = "feito" if prontos else "pendente" if devs else "aguardando"
             detalhe = ("O SSD está preparado." if prontos else
                        "nenhum SSD InnoGrit encontrado. O botão \"Preparar o SSD\" aparece na lista de SSDs "

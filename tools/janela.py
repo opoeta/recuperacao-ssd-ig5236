@@ -63,6 +63,7 @@ ICONES_PASSO = {
     "feito": ("object-select-symbolic", "success", "Feito"),
     "pendente": ("radio-symbolic", "accent", "A fazer"),  # circulo vazio: nao parece um botao
     "aguardando": ("drive-harddisk-solidstate-symbolic", "dim-label", "Esperando o SSD"),
+    "bloqueado": ("dialog-warning-symbolic", "warning", "Não dá para continuar"),
     "erro": ("dialog-error-symbolic", "error", "Não deu certo"),
     "desconhecido": ("content-loading-symbolic", "dim-label", "Verificando"),
 }

@@ -1011,6 +1011,15 @@ class SsdTravado(unittest.TestCase):
         self.assertFalse(r.pode("0000:77:00.0"))
 
 
+class PassoDoSsdTravado(unittest.TestCase):
+    def test_passo_bloqueado_sem_mandar_preparar(self):
+        d = {"endereco": "0000:77:00.0", "id": "1dbe:5236", "driver": None, "travado": True,
+             "montado": False, "montagens_conferidas": True, "blocos": []}
+        p = next(x for x in J.passos_preparacao([], devs=[d]) if x["id"] == "vfio")
+        self.assertEqual(p["estado"], "bloqueado")
+        self.assertNotIn("botão", p["detalhe"])
+
+
 class PassoDoSsd(unittest.TestCase):
     def test_sem_ssd_espera_e_nao_oferece_botao(self):
         p = next(x for x in J.passos_preparacao([], devs=()) if x["id"] == "vfio")

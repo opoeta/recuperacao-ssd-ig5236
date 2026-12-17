@@ -23,6 +23,9 @@ fi
 info "Nenhuma particao montada nesse dispositivo."
 
 sudo modprobe vfio-pci || die "Nao consegui carregar vfio-pci."
+# O upstream abre /dev/iommu (iommufd); em varios kernels e um modulo que nao sobe sozinho
+sudo modprobe iommufd 2>/dev/null || true
+[ -e /dev/iommu ] || die "/dev/iommu nao existe (modulo iommufd). Veja docs/08-solucao-de-problemas.md."
 [ -e /sys/module/vfio_pci/parameters/disable_idle_d3 ] && echo Y | sudo tee /sys/module/vfio_pci/parameters/disable_idle_d3 >/dev/null
 for d in "$PORT" "$DEV"; do
     echo 0  | sudo tee "/sys/bus/pci/devices/$d/d3cold_allowed"  >/dev/null 2>&1 || true

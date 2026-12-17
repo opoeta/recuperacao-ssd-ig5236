@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<!-- Icone proprio deste projeto: um SSD M.2 com o sinal de recuperado. -->
+<title>Recuperação de SSD IG5236</title>
+<rect x="8" y="8" width="112" height="112" rx="24" fill="#1a5fb4"/>
+<g fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+  <rect x="20" y="44" width="88" height="34" rx="5" fill="#ffffff" fill-opacity="0.18"/>
+  <rect x="30" y="52" width="18" height="18" rx="2"/>
+  <rect x="54" y="52" width="18" height="18" rx="2"/>
+  <circle cx="96" cy="61" r="4"/>
+</g>
+<circle cx="92" cy="92" r="20" fill="#2ec27e" stroke="#1a5fb4" stroke-width="4"/>
+<path d="M82 92 l7 8 l13 -15" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

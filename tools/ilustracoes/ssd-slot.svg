@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 200" width="480" height="200" font-family="sans-serif" font-size="13" text-anchor="middle">
+<!-- Ilustracao propria deste projeto. Cores de tom medio, sem fundo: serve no tema claro e no escuro. -->
+<title>SSD M.2 no slot da placa-mãe; adaptador USB não serve</title>
+<g fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+  <rect x="20" y="96" width="250" height="62" rx="6"/>
+  <rect x="30" y="112" width="26" height="30" rx="2" fill="#8a8a8a" fill-opacity="0.35"/>
+  <circle cx="254" cy="127" r="6"/>
+  <rect x="62" y="104" width="186" height="46" rx="3" stroke="#3584e4" fill="#3584e4" fill-opacity="0.18"/>
+  <rect x="92" y="112" width="40" height="30" rx="2" stroke="#3584e4"/>
+  <rect x="146" y="112" width="40" height="30" rx="2" stroke="#3584e4"/>
+  <rect x="200" y="116" width="26" height="22" rx="2" stroke="#3584e4"/>
+  <path d="M150 52 v34 m-10 -11 l10 11 l10 -11" stroke="#3584e4"/>
+  <rect x="330" y="104" width="112" height="44" rx="8"/>
+  <path d="M330 126 h-26 m-14 -8 h14 v16 h-14 z"/>
+  <path d="M352 92 l68 68 m0 -68 l-68 68" stroke="#e01b24" stroke-width="6"/>
+</g>
+<g fill="#8a8a8a">
+  <text x="145" y="38">SSD M.2 direto no slot da placa-mãe</text>
+  <text x="145" y="180">(ou adaptador PCIe para M.2)</text>
+  <text x="386" y="38">Adaptador USB</text>
+  <text x="386" y="180">não serve</text>
+</g>
+</svg>

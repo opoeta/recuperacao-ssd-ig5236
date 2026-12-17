@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 200" width="480" height="200" font-family="sans-serif" font-size="13" text-anchor="middle">
+<!-- Ilustracao propria deste projeto. Cores de tom medio, sem fundo: serve no tema claro e no escuro. -->
+<title>Corte de energia: desligue, chave da fonte em O, espere 30 segundos</title>
+<g fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M70 50 v28 M50 60 a30 30 0 1 0 40 0"/>
+  <path d="M134 86 h36 m-11 -10 l11 10 l-11 10"/>
+  <rect x="196" y="50" width="84" height="72" rx="8"/>
+  <rect x="220" y="62" width="36" height="48" rx="4" stroke="#e01b24" fill="#e01b24" fill-opacity="0.15"/>
+  <path d="M229 76 h18" stroke="#8a8a8a"/>
+  <circle cx="238" cy="96" r="7" stroke="#e01b24" stroke-width="3.5"/>
+  <path d="M306 86 h36 m-11 -10 l11 10 l-11 10"/>
+  <circle cx="404" cy="86" r="36"/>
+  <path d="M404 62 v24 l16 10"/>
+</g>
+<g fill="#8a8a8a">
+  <text x="70" y="150">1. Desligue o PC</text>
+  <text x="238" y="150">2. Chave da fonte em O</text>
+  <text x="238" y="168" font-size="11">(ou tire da tomada)</text>
+  <text x="404" y="150">3. Espere 30 s e religue</text>
+  <text x="240" y="192" font-weight="bold">Reiniciar não basta</text>
+</g>
+</svg>

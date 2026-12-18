@@ -2,6 +2,8 @@
 
 Se você só tem Windows, **não precisa instalar Linux no PC**. Dá para rodar o método testado deste repositório a partir de um pendrive "Live" (o Linux roda do pendrive, sem tocar nos seus discos).
 
+> **Caminho recomendado:** o [pendrive de boot deste projeto](12-pendrive-live.md), que abre direto o [aplicativo](11-aplicativo.md), já com o firmware, sem precisar instalar nada nem usar o terminal. Ele precisa ser gerado num Linux (pode ser o próprio Ubuntu Live abaixo, uma vez). O resto desta página é a alternativa com um Ubuntu Live comum e os scripts.
+
 > Estado de teste: o **método** (Linux) foi testado num sistema instalado. Rodá-lo a partir de um pendrive Live **não foi testado por nós**. A lógica é a mesma, mas detalhes (Secure Boot, memória, rede) podem variar.
 
 ## O que você precisa

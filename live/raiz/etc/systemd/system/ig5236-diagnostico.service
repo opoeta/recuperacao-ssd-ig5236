@@ -1,0 +1,7 @@
+[Unit]
+Description=Diagnostico do sistema live da recuperacao IG5236
+After=ig5236-pendrive.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ig5236-diagnostico boot

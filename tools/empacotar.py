@@ -21,7 +21,7 @@ DESTINO = "/usr/lib/ig5236"
 PIN = "7b2f464871f6c2443691114046c7689e5bba4e4d"
 FORA_DO_PACOTE = {"empacotar.py"}
 DEPENDE = ("python3 (>= 3.10), python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), pkexec | policykit-1, "
-           "systemd, util-linux, kmod, pciutils, nvme-cli, smartmontools, f3, parted, e2fsprogs")
+           "systemd, util-linux, kmod, pciutils, nvme-cli, smartmontools, f3, parted, e2fsprogs, fio")
 
 LANCADOR = f"""#!/bin/sh
 exec /usr/bin/python3 -B -I {DESTINO}/tools/janela.py "$@"

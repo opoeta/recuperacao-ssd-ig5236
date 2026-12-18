@@ -1,210 +1,187 @@
-# Recuperando um SSD InnoGrit IG5236 preso em "MN-5236 / 2 GB"
+# Recuperação de SSD InnoGrit IG5236
 
-Guia **passo a passo, em português**, para tirar da condição de "disco morto" um SSD NVMe com controlador **InnoGrit IG5236** que passou a aparecer com **~2 GB** e o nome **`MN-5236`** (o *ROM mode*). Inclui o método **Linux** (testado de ponta a ponta) e o caminho **Windows** (solução da comunidade + como usar o método Linux a partir de um pendrive Live).
+Aplicativo gráfico (Linux, GTK 4 + libadwaita), **em português**, que traz de volta SSDs NVMe com controlador **InnoGrit IG5236** que pararam de funcionar: os que passaram a aparecer como **`MN-5236` com ~2 GB** (o *ROM mode*) e os que ficaram com o **firmware travado**. Também gera um **pendrive de boot** que abre direto o aplicativo, para quem não tem Linux instalado.
 
-> ## ⚠️ Leia antes de qualquer comando
-> - **Todos os dados do SSD são apagados.** Este procedimento não recupera dados.
-> - Você grava firmware **direto no controlador**. Um pacote errado pode fazer o SSD **sumir do barramento**. Nesse caso a volta pode exigir mexer fisicamente na placa.
-> - Os arquivos de firmware e o `MPUtility.exe` vêm de **sites de terceiros**, sem assinatura. Este repositório **não** os distribui.
-> - Foi testado em **um único disco** (Netac NV7000 2 TB, NAND YMTC). O caminho Windows com MPUtility **não foi testado por nós**.
+> **Origem.** Este projeto nasceu como um fork do guia [AurelioGuilherme/recuperacao-ssd-ig5236](https://github.com/AurelioGuilherme/recuperacao-ssd-ig5236) e hoje é um projeto próprio, **inspirado** nele: o guia, os scripts e a pesquisa originais continuam aqui (pasta `docs/` e `scripts/`), mas o caminho principal passou a ser o aplicativo. Veja [Créditos](#14-créditos-e-fontes).
+
+![O aplicativo: página Início](docs/imagens/01-inicio.png)
+
+> ## ⚠️ Leia antes de usar
+> - **Todos os dados do SSD são apagados.** A recuperação devolve o disco, não os arquivos.
+> - O aplicativo grava firmware **direto no controlador**. Um pacote errado pode fazer o SSD **sumir do barramento**; a volta pode exigir mexer na placa (jumper do ROM mode).
+> - Os arquivos de firmware vêm de **sites de terceiros**, sem assinatura. Este repositório **não** os distribui.
+> - Testado em **poucos discos** (Netac NV7000 2 TB, NAND YMTC). Outros modelos com IG5236 **não foram testados**.
 > - Se o SSD ainda está na **garantia**, use a garantia primeiro.
 > - Material fornecido "como está", **por sua conta e risco**. Sem vínculo com Netac, InnoGrit ou os sites citados.
 
 ## Sumário
 
 1. [O que é e para quem serve](#1-o-que-é-e-para-quem-serve)
-2. [Estado de teste](#2-estado-de-teste)
-3. [Qual caminho escolher](#3-qual-caminho-escolher)
-4. [Estrutura do repositório](#4-estrutura-do-repositório)
-5. [Pré-requisitos](#5-pré-requisitos)
-6. [Início rápido — Linux](#6-início-rápido--linux)
-7. [Windows](#7-windows)
-8. [Arquivos de firmware (hashes)](#8-arquivos-de-firmware-hashes)
-9. [Como funciona, em resumo](#9-como-funciona-em-resumo)
-10. [Problemas mais comuns](#10-problemas-mais-comuns)
-11. [Compatibilidade](#11-compatibilidade)
-12. [Publicar este repositório do zero](#12-publicar-este-repositório-do-zero)
-13. [Créditos e fontes](#13-créditos-e-fontes)
-14. [Licença](#14-licença)
+2. [O aplicativo](#2-o-aplicativo)
+3. [Instalar e abrir](#3-instalar-e-abrir)
+4. [Pendrive de boot (sistema live)](#4-pendrive-de-boot-sistema-live)
+5. [Estado de teste](#5-estado-de-teste)
+6. [Outros caminhos: scripts e Windows](#6-outros-caminhos-scripts-e-windows)
+7. [Estrutura do repositório](#7-estrutura-do-repositório)
+8. [Pré-requisitos](#8-pré-requisitos)
+9. [Arquivos de firmware (hashes)](#9-arquivos-de-firmware-hashes)
+10. [Como funciona, em resumo](#10-como-funciona-em-resumo)
+11. [Problemas mais comuns](#11-problemas-mais-comuns)
+12. [Compatibilidade](#12-compatibilidade)
+13. [Desenvolvimento e testes](#13-desenvolvimento-e-testes)
+14. [Créditos e fontes](#14-créditos-e-fontes)
+15. [Licença](#15-licença)
 
 ---
 
 ## 1. O que é e para quem serve
 
-Alguns SSDs com o controlador **InnoGrit IG5236** (vendidos por Netac, ADATA, Fanxiang, Ant Esports e outras marcas) entram, após uma falha, em **ROM mode**: o controlador não consegue carregar o firmware guardado na NAND e responde com uma identidade mínima de fábrica. O sintoma é inconfundível:
+Alguns SSDs com o controlador **InnoGrit IG5236** (vendidos por Netac, ADATA, Fanxiang, Ant Esports e outras marcas) param de funcionar depois de uma falha. Há dois quadros:
 
-| Onde | O que aparece em ROM mode |
+| Quadro | Como aparece | O que o aplicativo faz |
+|---|---|---|
+| **ROM mode** | `lspci`: `[1dbe:5636]`; `nvme list`: modelo `MN-5236`, serial `SSD-5236`, **2,15 GB**; Windows: disco de ~2 GB "Não inicializado" | Grava de novo o firmware (loader → programmer → rdisk) |
+| **Firmware travado** | `lspci`: `[1dbe:5236]` com o nome e a capacidade certos, mas o disco não lê nem grava, ou some | Reconhece o caso e orienta o **jumper do ROM mode** para chegar ao quadro de cima |
+
+Antes da falha, o comum são travamentos em escrita pesada ou erro de boot (`0xc000000e`). O aplicativo **não serve** para outros controladores nem para SSDs que não aparecem de jeito nenhum.
+
+## 2. O aplicativo
+
+Uma janela, com uma página por etapa, que faz tudo sem terminal. Cada passo é um botão; o aplicativo mostra o que está acontecendo e pede confirmação antes de qualquer coisa sem volta. O texto técnico fica atrás do botão **Console**.
+
+| Página | O que faz |
 |---|---|
-| Linux, `lspci -nn` | `INNOGRIT … NVMe DC SSD IG5636 [1dbe:5636]` |
-| Linux, `nvme list` | Modelo `MN-5236`, serial `SSD-5236`, firmware `2.0.0.3`, **2,15 GB** |
-| Windows, Gerenciamento de Disco | Disco de **~2 GB**, "Não inicializado", nome `MN-5236` |
-| Antes da falha | Travamentos em escrita pesada, erro de boot (`0xc000000e`) |
+| **Início** | O que o aplicativo faz, o que você precisa e os riscos |
+| **Tutorial guiado** | Passo a passo ilustrado: slot M.2, corte de energia, jumper do ROM mode, "não feche o aplicativo" |
+| **Diagnóstico** | Somente leitura: confere kernel, IOMMU, VFIO, Secure Boot, programas, firmware e acha o SSD (ROM mode ou firmware travado) |
+| **Preparação** | Instala dependências, obtém e confere o firmware (SHA-256), isola o SSD do driver `nvme` (VFIO) |
+| **Recuperação** | Simulação e conferência somente leitura, depois a gravação com as travas de segurança; mostra cada fase |
+| **Pós-recuperação** | Confere se o SSD voltou, SMART, **teste de integridade F3** (rápido ou completo), **medição de velocidade** com gráfico (fio), gravação do **nome e número de série** (com uma base de modelos conhecidos) e desligar o APST |
+| **Registros** | Todos os registros guardados, com filtro, para relatar o resultado |
 
-Este guia serve **se** o seu SSD tem esse sintoma **e** é um IG5236. Não serve para outros controladores, nem para SSDs que simplesmente não aparecem.
+Por dentro: a janela roda com o seu usuário; as ações que precisam de root passam por um executor único (`ig5236-root`), chamado pelo **pkexec** com uma política polkit própria. O teste F3 roda numa unidade do systemd e continua mesmo com a janela fechada.
 
-O que o procedimento faz: entrega ao controlador, pelo PCIe, três imagens em sequência (**loader → programmer → rdisk**), reinicializa o disco e, depois de um corte total de energia, ele volta com a capacidade real.
+| Diagnóstico | Preparação |
+|---|---|
+| ![Diagnóstico](docs/imagens/03-diagnostico.png) | ![Preparação](docs/imagens/04-preparacao.png) |
+| **Recuperação** | **Pós-recuperação** |
+| ![Recuperação](docs/imagens/05-recuperacao.png) | ![Pós-recuperação](docs/imagens/06-pos.png) |
 
-## 2. Estado de teste
+**Manual completo, com todas as telas:** [`docs/11-aplicativo.md`](docs/11-aplicativo.md).
+
+## 3. Instalar e abrir
+
+O aplicativo roda no Ubuntu 24.04 ou mais novo (testado também no 26.04) e em distribuições com **GTK ≥ 4.12** e **libadwaita ≥ 1.5**.
+
+```bash
+git clone https://github.com/opoeta/recuperacao-ssd-ig5236
+cd recuperacao-ssd-ig5236
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+./scripts/linux/janela.sh          # rode SEM sudo: o aplicativo pede a senha quando precisa
+```
+
+Na página **Início**, o botão **Instalar no sistema** gera e instala um pacote `.deb` (em `/usr/lib/ig5236`, com atalho no menu). Também dá para gerar o pacote à mão:
+
+```bash
+python3 -B -I tools/empacotar.py                 # com o firmware conferido em firmware/m2_0536 (uso próprio)
+python3 -B -I tools/empacotar.py --sem-firmware  # pacote que pode ser distribuído
+sudo apt install ./dist/ig5236-recuperacao_*_all*.deb
+```
+
+> O pacote **com firmware** é só para uso próprio, neste computador. **Não publique** (GitHub, releases, sites). A pasta `dist/` fica fora do Git.
+
+## 4. Pendrive de boot (sistema live)
+
+Para quem não tem Linux: um Ubuntu mínimo (~1 GB) que dá boot por um pendrive ou disco USB e **abre direto o aplicativo**, com o firmware embutido. Não tem área de trabalho nem rede.
+
+```bash
+python3 -B -I tools/empacotar.py                                         # 1) pacote com firmware
+sudo live/criar-iso.sh dist/ig5236-recuperacao_*_all-com-firmware.deb    # 2) ISO (precisa de internet e ~5 GB)
+sudo live/gravar-usb.sh dist/ig5236-live_*.iso /dev/sdX "MODELO do disco" # 3) grava (APAGA o USB)
+```
+
+- O `gravar-usb.sh` só grava em **disco USB inteiro**, confere o **modelo** informado e confere a gravação byte a byte.
+- No primeiro boot, o sistema cria no resto do USB duas partições: **`IG5236-DADOS`** (ext4, registros e estado do aplicativo, mantidos entre boots) e **`RELATORIOS`** (FAT32, cópia dos registros e relatórios para **ler no Windows**).
+- Diagnóstico de boot: a entrada **"(diagnóstico)"** do menu mostra as mensagens do sistema, e um diagnóstico completo é salvo em `RELATORIOS\diagnostico` 90 s depois do boot, ao desligar e quando o aplicativo fecha com erro.
+- A ISO gerada traz o firmware: **não publique**.
+
+Detalhes: [`docs/12-pendrive-live.md`](docs/12-pendrive-live.md).
+
+## 5. Estado de teste
 
 | Item | Estado |
 |---|---|
-| Linux (método deste repositório) | ✅ **Testado em 1 disco**: Netac NV7000 2 TB, PN `NT01NV7000-2T0-E4X`, controlador `IG5236CAA`, NAND YMTC, pacote `3.S.J.11` |
-| Ambiente do teste | Ubuntu 24.04, kernel 6.8.0, Python 3.12, placa AMD X370, SSD num slot M.2 Gen3 x4, sistema em SSD SATA separado |
+| Recuperação (método VFIO deste repositório) | ✅ **Testado** num Netac NV7000 2 TB, PN `NT01NV7000-2T0-E4X`, controlador `IG5236CAA`, NAND YMTC, pacote `3.S.J.11` |
+| Ambientes | Ubuntu 24.04 (kernel 6.8, placa AMD X370) e Ubuntu 26.04 (kernel 7.0) |
 | Teste de integridade (F3) | ✅ 100 GB e depois **1,70 TB** sem nenhum erro; SMART limpo |
+| Aplicativo gráfico | ✅ Fluxo completo testado com o controlador simulado; diagnóstico, preparação, F3 e velocidade num disco real |
+| Pendrive de boot | ✅ Boot UEFI e aplicativo testados em máquina virtual e num PC real (placa Gigabyte, GPU NVIDIA); a recuperação completa a partir dele **ainda não** |
 | Windows + MPUtility | ⚠️ **Não testado por nós** (relatos de usuários em fórum) |
-| Windows via pendrive Linux Live | ⚠️ Mesmo método do Linux; o pendrive Live em si **não foi testado** |
-| Script `scripts/windows/diagnostico.ps1` | ⚠️ Não executado (somente leitura, revisado) |
-| Outros pacotes de firmware (Micron B47R, SK hynix) | ❌ Não testados |
-| Outras marcas/modelos com IG5236 | ❌ Não testados |
-| Scripts `.sh` | Sintaxe verificada (`bash -n`); executados no fluxo real apenas nas partes descritas em `docs/exemplos/` |
+| Outros pacotes de firmware (Micron B47R, SK hynix), outras marcas | ❌ Não testados |
 
-## 3. Qual caminho escolher
+## 6. Outros caminhos: scripts e Windows
 
-```
-Os dados no SSD são insubstituíveis? ── sim ──▶ PARE. Laboratório de recuperação (veja docs/00).
-        │ não
-        ▼
-O SSD está na garantia? ── sim ──▶ Tente a garantia primeiro.
-        │ não
-        ▼
-Você tem Linux (instalado em OUTRO disco)?
-   ├─ sim ──▶ docs/03  (Linux — caminho testado)
-   └─ não ──▶ Só Windows:
-              ├─ Quer o caminho TESTADO ──▶ docs/05  (pendrive Linux Live)
-              └─ Quer o caminho da comunidade ──▶ docs/04  (MPUtility, não testado por nós)
-```
+O guia original, em scripts de terminal, continua no repositório e segue válido:
 
-Em todos os casos, comece por [`docs/00`](docs/00-antes-de-comecar.md) e [`docs/01`](docs/01-diagnostico.md).
-
-## 4. Estrutura do repositório
-
-```
-recuperacao-ssd-ig5236/
-├── README.md                          ← este arquivo
-├── LICENSE                            ← MIT (apenas para os arquivos deste repositório)
-├── .gitignore                         ← exclui firmware, logs e o código de terceiros baixado
-├── docs/
-│   ├── 00-antes-de-comecar.md         ← riscos, perda de dados, o que você precisa
-│   ├── 01-diagnostico.md              ← confirmar ROM mode; descobrir a NAND
-│   ├── 02-obter-firmware.md           ← onde baixar, verificar e extrair
-│   ├── 03-linux-passo-a-passo.md      ← o método testado, com saídas esperadas
-│   ├── 04-windows-mputility.md        ← solução da comunidade (não testada por nós)
-│   ├── 05-windows-via-linux-live.md   ← Windows usando o método Linux, via pendrive
-│   ├── 06-pos-recuperacao.md          ← F3, APST, dissipador, backup
-│   ├── 07-faq.md
-│   ├── 08-solucao-de-problemas.md     ← sintomas reais → o que fazer
-│   ├── 09-como-funciona.md            ← técnico: linha do tempo, comandos, lições
-│   ├── 10-relatar-resultado.md        ← modelo para relatar o seu caso
-│   └── exemplos/                      ← saídas reais (check, run, pós-recuperação)
-├── firmware/
-│   ├── LEIAME.md
-│   ├── pacote-3SJ11.json              ← nomes, tamanhos e SHA-256 do pacote testado
-│   └── m2_0536/                       ← você coloca os 3 .fw aqui (não versionados)
-├── scripts/
-│   ├── linux/
-│   │   ├── _common.sh                 ← funções compartilhadas
-│   │   ├── 00-instalar-dependencias.sh
-│   │   ├── 01-baixar-upstream.sh
-│   │   ├── 02-extrair-firmware-3SJ11.sh
-│   │   ├── 03-diagnostico.sh          ← somente leitura
-│   │   ├── 04-preparar-vfio.sh        ← isola o SSD do driver nvme
-│   │   ├── 05-check.sh                ← somente leitura: hashes + identidade
-│   │   ├── 06-run.sh                  ← grava (com confirmações)
-│   │   ├── 07-verificar-pos-power-cycle.sh
-│   │   ├── 08-teste-f3.sh             ← APAGA o disco indicado (teste de integridade)
-│   │   ├── 09-desativar-apst.sh
-│   │   └── desfazer-vfio.sh           ← devolve o SSD ao driver nvme
-│   └── windows/
-│       └── diagnostico.ps1            ← somente leitura
-├── tools/
-│   ├── guided_flash.py                ← fluxo guiado em um único processo (usa o upstream)
-│   └── verificar_firmware.py          ← confere tamanho e SHA-256 dos .fw
-├── vendor/                            ← o script 01 clona aqui o projeto upstream (MIT)
-└── logs/                              ← seus logs (não versionados)
-```
-
-## 5. Pré-requisitos
-
-| Item | Detalhe |
+| Caminho | Guia |
 |---|---|
-| SSD | Instalado num **slot M.2 (ou adaptador PCIe)**. **Adaptador USB-NVMe não serve** para o método Linux |
-| Outro disco | O sistema Linux roda de **outro disco** (SATA, outro NVMe) ou de um **pendrive Live**. O SSD a recuperar **não pode** estar montado |
-| Linux | Kernel **≥ 6.6** (VFIO cdev + iommufd). Testado: Ubuntu 24.04 / 6.8 |
-| BIOS | **IOMMU ligado** (AMD-Vi/IOMMU + SVM, ou Intel VT-d) |
-| Pacotes | `git python3 pciutils nvme-cli smartmontools f3 parted e2fsprogs unrar` (o `00-instalar-dependencias.sh` instala) |
-| Firmware | Pacote correto para a **NAND** do seu SSD ([`docs/02`](docs/02-obter-firmware.md)) |
-| Energia | PC na tomada, sem suspensão automática, ~15 minutos sem mexer |
-| Físico | Chave de fenda; álcool isopropílico e pano sem fiapos (para ler a NAND, se necessário) |
+| Scripts Linux passo a passo (`scripts/linux/00` a `09`) | [`docs/03`](docs/03-linux-passo-a-passo.md) |
+| Windows: MPUtility (comunidade, **não testado por nós**) | [`docs/04`](docs/04-windows-mputility.md) |
+| Windows: pendrive Linux (o nosso, ou um Ubuntu Live comum) | [`docs/05`](docs/05-windows-via-linux-live.md) |
 
-## 6. Início rápido — Linux
-
-> Este resumo existe para você ter uma visão do todo. **Leia [`docs/03`](docs/03-linux-passo-a-passo.md) antes de rodar**: ele explica cada saída e cada ponto de decisão.
-
-```bash
-# 0) clonar este repositório
-git clone https://github.com/opoeta/recuperacao-ssd-ig5236 recuperacao-ssd-ig5236
-cd recuperacao-ssd-ig5236
-chmod +x scripts/linux/*.sh
-
-# 1) dependências e o projeto upstream (MIT) que usamos como biblioteca
-./scripts/linux/00-instalar-dependencias.sh
-./scripts/linux/01-baixar-upstream.sh
-
-# 2) firmware: baixe o pacote (docs/02) e extraia só os 3 .fw
-./scripts/linux/02-extrair-firmware-3SJ11.sh ~/Downloads/netac_3.S.J.11_external.rar
-python3 tools/verificar_firmware.py          # precisa dizer: TUDO CONFERE
-
-# 3) diagnóstico (somente leitura)
-./scripts/linux/03-diagnostico.sh            # confirme 1dbe:5636 / MN-5236 / ~2 GB
-
-# 4) dissipador no lugar; PC na tomada; sem suspensão
-# 5) isolar o SSD do driver do kernel e verificar (NÃO deixe o PC parado depois disto)
-./scripts/linux/04-preparar-vfio.sh
-./scripts/linux/05-check.sh                  # somente leitura
-
-# 6) gravar: fique ao lado do PC, sem Ctrl+C
-./scripts/linux/06-run.sh
-#    confirmação 1:  GRAVAR LOADER E PROGRAMMER
-#    (espera ~80 s sem tocar em nada; depois programmer; depois o mpinfo)
-#    confira: fabricante YMTC (0x9B) no mpinfo
-#    confirmação 2:  APAGAR E GRAVAR RDISK   (sem volta)
-
-# 7) CORTE TOTAL DE ENERGIA: desligar, chave da fonte off, botão power 10 s, esperar 30 s
-# 8) conferir e testar
-./scripts/linux/07-verificar-pos-power-cycle.sh
-./scripts/linux/08-teste-f3.sh /dev/nvme0n1 rapido     # APAGA o disco indicado
-./scripts/linux/09-desativar-apst.sh && sudo reboot
-```
-
-Resultado esperado depois do passo 7 (o que vimos): `lspci` com `1dbe:5236`, modelo `INNOGRIT`, **2,00 TB**, firmware `3.S.J.11`. Saídas completas em [`docs/exemplos/`](docs/exemplos/).
-
-### As travas de segurança que os scripts têm
-
-- `04` **recusa** se o dispositivo tiver partições montadas.
-- `05`/`06` conferem o **SHA-256** dos três arquivos antes de falar com o SSD.
-- `06` exige digitar frases exatas antes de cada etapa que grava; a etapa destrutiva é **separada** e vem depois da leitura da NAND.
-- Se algo falha, o script entra em **`hold`** (mantém o dispositivo aberto) em vez de sair.
-- `08` recusa discos montados e o disco do sistema, e só continua se você digitar o caminho do dispositivo.
-
-Testes sem hardware (controlador simulado): `python -m unittest discover tests`.
-
-## 7. Windows
-
-Há **dois** caminhos. Nenhum depende de portar o script para Windows (veja o motivo em [`docs/05`](docs/05-windows-via-linux-live.md#por-que-não-portamos-o-script-para-windows)).
-
-| Caminho | Estado | Quando usar | Guia |
-|---|---|---|---|
-| **A. Pendrive Linux Live** | Mesmo método do Linux (testado); o Live em si não foi testado | Você só tem Windows e quer o método que **testamos** | [`docs/05`](docs/05-windows-via-linux-live.md) |
-| **B. MPUtility (comunidade)** | **Não testado por nós** | Você prefere a ferramenta gráfica relatada por vários usuários | [`docs/04`](docs/04-windows-mputility.md) |
-
-Para **diagnosticar** no Windows (somente leitura), em PowerShell como Administrador, na pasta do repositório:
+Diagnóstico somente leitura no Windows (PowerShell como Administrador, na pasta do repositório):
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\windows\diagnostico.ps1
 ```
 
-## 8. Arquivos de firmware (hashes)
+Comece por [`docs/00`](docs/00-antes-de-comecar.md) e [`docs/01`](docs/01-diagnostico.md) se quiser entender o problema antes.
+
+## 7. Estrutura do repositório
+
+```
+recuperacao-ssd-ig5236/
+├── README.md
+├── LICENSE                         ← MIT (apenas para os arquivos deste repositório)
+├── tools/
+│   ├── janela.py                   ← o aplicativo (GTK 4 + libadwaita)
+│   ├── janela_modelo.py            ← lógica da janela, sem GTK (testável)
+│   ├── acoes_root.py               ← executor das ações com root (pkexec)
+│   ├── acoes_usuario.py            ← ações sem root (baixar, extrair, relatórios)
+│   ├── diagnostico.py              ← diagnóstico somente leitura
+│   ├── guided_flash.py, executor.py← o fluxo de gravação (um único processo dono do SSD)
+│   ├── simulador.py                ← controlador simulado, para testar sem hardware
+│   ├── nomes_conhecidos.py, oem.py ← modelos conhecidos e nome/número de série
+│   ├── empacotar.py                ← gera o pacote .deb
+│   ├── verificar_firmware.py       ← confere tamanho e SHA-256 dos .fw
+│   └── ilustracoes/                ← figuras do tutorial
+├── live/
+│   ├── criar-iso.sh                ← gera a ISO do pendrive de boot
+│   ├── gravar-usb.sh               ← grava a ISO num disco USB (com travas)
+│   └── raiz/                       ← arquivos do sistema live (sessão, partições do USB, diagnóstico)
+├── scripts/
+│   ├── linux/                      ← o caminho por scripts (00 a 09) e janela.sh (abre o aplicativo)
+│   └── windows/diagnostico.ps1     ← somente leitura
+├── docs/                           ← guias (00 a 12), manual do aplicativo (11), capturas e saídas reais
+├── firmware/                       ← pacote-3SJ11.json (hashes); os .fw não são versionados
+├── tests/                          ← testes sem hardware
+├── vendor/                         ← projeto de base (MIT), baixado pelo aplicativo ou pelo script 01
+└── logs/                           ← seus registros (não versionados)
+```
+
+## 8. Pré-requisitos
+
+| Item | Detalhe |
+|---|---|
+| SSD | Num **slot M.2 (ou adaptador PCIe)**. **Adaptador USB-NVMe não serve** |
+| Outro disco | O Linux roda de **outro disco** ou do **pendrive de boot**. O SSD a recuperar não pode estar montado |
+| Linux | Kernel **≥ 6.6** (VFIO cdev + iommufd) |
+| BIOS | **IOMMU ligado** (AMD-Vi/IOMMU + SVM, ou Intel VT-d) |
+| Firmware | Pacote correto para a **NAND** do seu SSD ([`docs/02`](docs/02-obter-firmware.md)); o aplicativo ensina a obter e confere |
+| Energia | PC na tomada, sem suspensão, ~15 minutos sem mexer |
+
+## 9. Arquivos de firmware (hashes)
 
 Pacote testado: `netac_3.S.J.11_external.rar` (**51 530 689 bytes**), tag `InnoGrit IG5236 MPutility v1.0.0.103 [YMTC_TAS-3.S.J.11]`.
 
@@ -217,7 +194,7 @@ Pacote testado: `netac_3.S.J.11_external.rar` (**51 530 689 bytes**), tag `InnoG
 
 > O site de origem **não publica hashes oficiais**. Estes são os da **cópia que testamos**. Servem para detectar download corrompido e extração falha (o SHA-256 `e3b0c442…b855` é o de um arquivo **vazio**), não para provar autenticidade.
 
-## 9. Como funciona, em resumo
+## 10. Como funciona, em resumo
 
 ```
 ROM mode  ──ToRecovery──▶  loader (20 KB)  ──▶  programmer (~610 KB)  ──▶  rdisk (~870 KB)
@@ -231,20 +208,20 @@ Lições que custaram tentativas (detalhes em [`docs/09`](docs/09-como-funciona.
 3. **Um único processo** segura o dispositivo; se ele termina, o dispositivo pode cair em D3cold e ficar inacessível até um corte de energia.
 4. **Não use `7z`** para extrair o pacote RAR (falha com "Unsupported Method" e deixa arquivos vazios): use `unrar`.
 
-## 10. Problemas mais comuns
+## 11. Problemas mais comuns
 
 | Sintoma | Primeira coisa a fazer |
 |---|---|
-| `BAR0 ja le 0xFFFF...` / erro ao abrir `/dev/vfio/devices/vfioN` | **Corte total de energia** e refaça do `04` |
-| `/dev/vfio/devices/` vazio | Rode o `04-preparar-vfio.sh` |
+| `BAR0 ja le 0xFFFF...` / erro ao abrir `/dev/vfio/devices/vfioN` | **Corte total de energia** e refaça a Preparação (ou o script `04`) |
+| `/dev/vfio/devices/` vazio | Preparação → isolar o SSD (ou o script `04-preparar-vfio.sh`) |
 | Hash diferente / arquivo vazio | Use `unrar`; refaça o download; **não prossiga** |
-| Programmer falhou (`status=None`) | Corte de energia; use o `06-run.sh` (confirmação única) |
+| Programmer falhou (`status=None`) | Corte de energia e refaça a Recuperação (ou o `06-run.sh`) |
 | Continua `MN-5236` depois de tudo | O corte de energia não foi completo; repita com a fonte desligada |
 | O SSD sumiu do `lspci` | **Pare.** Garantia, laboratório ou técnico |
 
 Tabela completa: [`docs/08-solucao-de-problemas.md`](docs/08-solucao-de-problemas.md).
 
-## 11. Compatibilidade
+## 12. Compatibilidade
 
 | Hardware | Situação |
 |---|---|
@@ -255,48 +232,27 @@ Tabela completa: [`docs/08-solucao-de-problemas.md`](docs/08-solucao-de-problema
 | ADATA XPG, Fanxiang, Ant Esports… (IG5236) | Relatos de fórum com MPUtility; **não testado** por nós |
 | Outros controladores | ❌ Não serve |
 
-## 12. Publicar este repositório do zero
+## 13. Desenvolvimento e testes
 
-Se você recebeu este material como um `.zip`:
-
-```bash
-unzip recuperacao-ssd-ig5236.zip
-cd recuperacao-ssd-ig5236
-chmod +x scripts/linux/*.sh
-
-git init -b main
-git add .
-git status                      # confira: nenhum .fw, .rar, .exe ou log deve aparecer
-git commit -m "Guia de recuperação de SSD InnoGrit IG5236 (ROM mode MN-5236)"
-```
-
-Criar o repositório remoto e enviar:
+Os testes não precisam de hardware (o controlador é simulado):
 
 ```bash
-# Opção A: GitHub CLI (precisa de `gh auth login` antes)
-gh repo create recuperacao-ssd-ig5236 --public --source=. --remote=origin --push
-
-# Opção B: crie um repositório vazio no site do GitHub e depois
-git remote add origin git@github.com:SEU-USUARIO/recuperacao-ssd-ig5236.git
-git push -u origin main
+python3 -B -m unittest discover tests
 ```
 
-Depois, troque `<URL-DESTE-REPOSITORIO>` nos arquivos `README.md` e `docs/03`/`docs/05` pela URL real:
+Os relatórios gerados numa máquina têm números de série e ficam fora do Git (`relatorios/`, `logs/`, `dist/`).
 
-```bash
-grep -rn "URL-DESTE-REPOSITORIO" .
-```
+## 14. Créditos e fontes
 
-## 13. Créditos e fontes
-
-- **`Egorich-print/netac-nv7000-recovery`** (MIT) — o trabalho de engenharia reversa e o driver NVMe em espaço de usuário (`netac_pipeline.py`) em que o nosso `tools/guided_flash.py` se apoia. Sem ele, nada disto existiria.
+- **[AurelioGuilherme/recuperacao-ssd-ig5236](https://github.com/AurelioGuilherme/recuperacao-ssd-ig5236)** — o guia em português que deu origem a este projeto. Este repositório começou como um fork dele e hoje é um projeto à parte, **inspirado** nele.
+- **`Egorich-print/netac-nv7000-recovery`** (MIT) — a engenharia reversa e o driver NVMe em espaço de usuário (`netac_pipeline.py`) em que o fluxo de gravação se apoia. Sem ele, nada disto existiria.
 - **usbdev.ru** — pacotes MPUtility, a página de arquivos e o fórum, cujos usuários documentaram o procedimento no Windows e as recuperações de NV7000.
 - **量产部落 (club.liangchanba.com)** — fonte chinesa das ferramentas de produção do IG5236.
-- **F3 (Fight Flash Fraud)**, de Michel Machado e colaboradores — teste de integridade.
+- **F3 (Fight Flash Fraud)**, de Michel Machado e colaboradores — teste de integridade; **fio**, de Jens Axboe — medição de velocidade.
 - Análises de hardware (Club386, Guru3D, TechPowerUp) usadas para entender as variações de NAND do NV7000; o Rossmann Group, citado com ressalvas (site comercial), para a arquitetura do controlador.
 
 As informações de terceiros estão marcadas como tal. O que **observamos** diretamente está em [`docs/09`](docs/09-como-funciona.md) e [`docs/exemplos/`](docs/exemplos/).
 
-## 14. Licença
+## 15. Licença
 
 Os arquivos **deste repositório** estão sob a licença **MIT** ([`LICENSE`](LICENSE)). O código em `vendor/` (baixado por você) pertence ao autor original e tem a licença dele. Os arquivos de **firmware** pertencem a seus titulares e **não** são distribuídos aqui.

@@ -321,6 +321,17 @@ class PosRecuperacao(Base):
         self.assertEqual(cmd[cmd.index("--confirmar") + 1], "nvme0n1")
         self.assertTrue(os.path.basename(r["log"]).startswith("f3-"))
 
+    def test_so_velocidade_usa_a_mesma_unidade_e_confirmacao(self):
+        ac, prog = self.acoes(self.arvore(did="5236"))
+        with self.assertRaisesRegex(A.Recusa, "nvme0n1"):
+            ac.f3(DEV, "velocidade", "sda", os.getuid())
+        r = ac.f3(DEV, "velocidade", "nvme0n1", os.getuid())
+        cmd = next(c for c in prog.chamados if c[0] == "systemd-run")
+        self.assertEqual(cmd[cmd.index("--modo") + 1], "velocidade")
+        self.assertIn("Medição de velocidade", r["mensagem"])
+        with self.assertRaisesRegex(A.Recusa, "modo"):
+            ac.f3(DEV, "turbo", "nvme0n1", os.getuid())
+
     def test_f3_recusa_montado_e_vfio(self):
         ac, _ = self.acoes(self.arvore(did="5236", montado=True))
         with self.assertRaisesRegex(A.Recusa, "MONTADAS"):
@@ -389,3 +400,52 @@ class LinhaDeComando(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Velocidade(Base):
+    def json_fio(self, leitura, bps, iops):
+        lado = {"bw_bytes": bps, "iops": iops}
+        vazio = {"bw_bytes": 0, "iops": 0}
+        return json.dumps({"jobs": [{"read": lado if leitura else vazio, "write": vazio if leitura else lado}]})
+
+    def test_le_fio_tolera_avisos(self):
+        saida = "aviso: algo\n" + self.json_fio(True, 7e9, 6800) + "\nfio: outro aviso"
+        self.assertEqual(A.le_fio(saida, True), (7e9, 6800.0))
+        self.assertIsNone(A.le_fio("sem json", True))
+        self.assertIsNone(A.le_fio('{"jobs": []}', True))
+
+    def test_mede_as_seis_e_apaga_o_arquivo(self):
+        ac, prog = self.acoes(self.arvore(did="5236"))
+        ponto = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ponto, True)
+        chamados = []
+
+        def rodar(args, timeout=30, vivo=False):
+            chamados.append(args)
+            if args[0] == "fio":
+                arq = next(a.split("=", 1)[1] for a in args if a.startswith("--filename="))
+                self.assertEqual(os.path.dirname(arq), ponto)  # so na particao de teste
+                open(arq, "w").close()
+                self.assertIn("--direct=1", args)
+                modo = next(a.split("=", 1)[1] for a in args if a.startswith("--rw="))
+                return 0, self.json_fio("read" in modo, 5e9, 1234)
+            return 0, ""
+        ac.rodar = rodar
+        with contextlib.redirect_stdout(io.StringIO()) as saida:
+            r = ac.mede_velocidade(ponto)
+        self.assertEqual([c for c, _, _ in r], [v[0] for v in A.VELOCIDADE])
+        self.assertIn(["fstrim", ponto], chamados)
+        self.assertEqual(os.listdir(ponto), [])
+        self.assertIn("VELOCIDADE seq_leitura 5000.0 MB/s 1234 IOPS |", saida.getvalue())
+
+    def test_falha_de_um_teste_nao_para_os_outros(self):
+        ac, _ = self.acoes(self.arvore(did="5236"))
+        ponto = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ponto, True)
+        ac.rodar = lambda args, timeout=30, vivo=False: (
+            (1, "erro") if args[0] == "fio" and "--rw=write" in args else
+            (0, self.json_fio(True, 1e9, 10)) if args[0] == "fio" else (0, ""))
+        with contextlib.redirect_stdout(io.StringIO()) as saida:
+            r = ac.mede_velocidade(ponto)
+        self.assertEqual(len(r), len(A.VELOCIDADE) - 1)
+        self.assertIn("seq_escrita falhou", saida.getvalue())

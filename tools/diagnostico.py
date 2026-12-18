@@ -625,12 +625,37 @@ PROGRAMAS = [  # (programa, pacote, obrigatorio)
     ("git", "git", True), ("lspci", "pciutils", True), ("sudo", "sudo", True),
     ("lsblk", "util-linux", True), ("nvme", "nvme-cli", False), ("smartctl", "smartmontools", False),
     ("unrar", "unrar", False), ("parted", "parted", False), ("f3write", "f3", False),
+    ("fio", "fio", False),
 ]
 
 
+def _instalado():
+    """Instalado pelo pacote: o projeto de base vem junto e o git nao e usado."""
+    try:
+        import caminhos
+        return caminhos.INSTALADO
+    except Exception:
+        return False
+
+
+def _programas():
+    """PROGRAMAS com o git so obrigatorio quando o aplicativo roda do repositorio."""
+    if not _instalado():
+        return PROGRAMAS
+    fora = {"git"}
+    try:
+        import caminhos
+        if caminhos.fw_embutido_ok():
+            fora.add("unrar")  # o firmware ja vem no pacote: nada para extrair
+    except Exception:
+        pass
+    return [x for x in PROGRAMAS if x[0] not in fora]
+
+
 def _i_programas(c):
-    falta_obr = [p for p, _, obr in PROGRAMAS if obr and not _which(p)]
-    falta_opc = [p for p, _, obr in PROGRAMAS if not obr and not _which(p)]
+    progs = _programas()
+    falta_obr = [p for p, _, obr in progs if obr and not _which(p)]
+    falta_opc = [p for p, _, obr in progs if not obr and not _which(p)]
     cor = "Use o botão Instalar os programas no aplicativo."
     botao = " Use o botão de instalar os programas."
     if falta_obr:
@@ -639,7 +664,7 @@ def _i_programas(c):
     if falta_opc:
         return _item("programas", "aviso", "Faltam programas usados na extração do firmware e nos testes "
                      "finais: %s.%s" % (", ".join(falta_opc), botao), cor)
-    return _item("programas", "ok", "Todos instalados (%s)." % ", ".join(p for p, _, _ in PROGRAMAS))
+    return _item("programas", "ok", "Todos instalados (%s)." % ", ".join(p for p, _, _ in progs))
 
 
 def _i_python(c):

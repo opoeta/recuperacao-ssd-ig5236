@@ -21,3 +21,8 @@ dist/
 
 # Relatorios desta maquina (tem numeros de serie): nao publique
 relatorios/
+
+# Trabalho da ISO live (sistema inteiro baixado; a ISO fica em dist/)
+live/trabalho/
+live/teste-vm/
+live/*.log

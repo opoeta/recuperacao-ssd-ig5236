@@ -1,0 +1,10 @@
+[Unit]
+Description=Copia periodica dos registros da recuperacao IG5236
+
+[Timer]
+OnBootSec=40s
+OnUnitActiveSec=20s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

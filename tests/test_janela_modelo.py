@@ -1658,3 +1658,77 @@ class TutorialGuiado(unittest.TestCase):
         feitos, total = J.tutorial_progresso(["a1", "j1", "xx"])
         self.assertEqual(feitos, 1)  # j1 e de um caso especial: nao conta
         self.assertGreater(total, 10)
+
+
+class VelocidadeNoRegistro(unittest.TestCase):
+    def test_le_e_resume(self):
+        linhas = ["  Data LOST: 0.00 Byte", "ETAPA medindo a velocidade (fio)",
+                  "VELOCIDADE seq_leitura 6912.4 MB/s 6592 IOPS | Sequencial 1 MiB, fila 8 — leitura",
+                  "VELOCIDADE rnd32_leitura 2100.0 MB/s 512695 IOPS | Aleatório 4 KiB, fila 32 — leitura",
+                  "VELOCIDADE seq_escrita falhou: erro"]
+        m = J.velocidades(linhas)
+        self.assertEqual([c for c, *_ in m], ["seq_leitura", "rnd32_leitura"])
+        t = J.texto_velocidades(m)
+        self.assertIn("6.912 MB/s", t)
+        self.assertIn("96% dos 7.200 MB/s da ficha", t)
+        self.assertIn("512.695 IOPS", t)
+        self.assertEqual(J.classifica_f3(linhas[2]), "ok")
+        self.assertEqual(J.etapa_f3(linhas), "medindo a velocidade (fio)")
+
+
+class AndamentoDoTeste(unittest.TestCase):
+    def test_fases_e_fracao(self):
+        base = ["MODO rapido", "ETAPA apagando: x", "ETAPA formatando", "ETAPA escrevendo (f3write)",
+                "  Free space: 1.79 TB"]
+        self.assertIsNone(J.progresso_f3([])["fase"])
+        p = J.progresso_f3(base[:2])
+        self.assertEqual(p["fase"], "preparar")
+        p = J.progresso_f3(base + [f"  Creating file {n}.h2w ... OK!" for n in range(1, 51)])
+        self.assertEqual(p["fase"], "gravar")
+        self.assertIn("50 de 100 GB", p["texto"])
+        self.assertAlmostEqual(p["fracao"], 0.04 + 0.43 / 2)
+        p = J.progresso_f3(base + ["ETAPA lendo (f3read)", "  Validating file 100.h2w ... 1/0/0/0",
+                                   "ETAPA medindo a velocidade (fio)",
+                                   "VELOCIDADE seq_escrita 10.0 MB/s 1 IOPS | x"])
+        self.assertEqual(p["fase"], "velocidade")
+        self.assertIn("1 de 6", p["texto"])
+        self.assertEqual(J.progresso_f3(base + ["RESULTADO APROVADO: Data LOST: 0"])["fracao"], 1.0)
+
+    def test_completo_usa_o_espaco_livre(self):
+        p = J.progresso_f3(["MODO completo", "ETAPA escrevendo (f3write)", "  Free space: 1.79 TB",
+                            "  Creating file 1.h2w ... OK!"])
+        self.assertIn("de 1833 GB", p["texto"])
+
+    def test_grafico_tem_todas_as_chaves(self):
+        chaves = {c for _t, a, b in J.GRAFICO_VELOCIDADE for c in (a, b)}
+        self.assertEqual(chaves, set(J.VELOCIDADE_CHAVES))
+        import acoes_root as A
+        self.assertEqual(tuple(v[0] for v in A.VELOCIDADE), J.VELOCIDADE_CHAVES)
+
+
+class SoVelocidade(unittest.TestCase):
+    def test_fases_e_fim(self):
+        base = ["MODO velocidade", "ETAPA apagando: x", "ETAPA formatando"]
+        p = J.progresso_f3(base)
+        self.assertEqual((p["fase"], p["modo"]), ("preparar", "velocidade"))
+        self.assertAlmostEqual(p["fracao"], 0.05)
+        p = J.progresso_f3(base + ["ETAPA medindo a velocidade (fio)",
+                                   "VELOCIDADE seq_escrita 10.0 MB/s 1 IOPS | x",
+                                   "VELOCIDADE seq_leitura 10.0 MB/s 1 IOPS | x", "VELOCIDADE rnd32_escrita falhou: y"])
+        self.assertEqual(p["fase"], "velocidade")
+        self.assertAlmostEqual(p["fracao"], 0.1 + 0.9 / 2)
+        fim = base + ["RESULTADO VELOCIDADE: 6 de 6 medidas"]
+        self.assertEqual(J.progresso_f3(fim)["fase"], "fim")
+        self.assertEqual(J.progresso_f3(fim)["texto"], "Medição concluída")
+        self.assertEqual(J.classifica_f3("RESULTADO VELOCIDADE: 6 de 6 medidas"), "ok")
+        self.assertEqual([c for c, _t, _p in J.fases_f3("velocidade")], ["preparar", "velocidade"])
+
+    def test_nao_vira_resultado_do_teste_de_dados(self):
+        self.assertIsNone(J.resultado_f3(["MODO velocidade", "RESULTADO VELOCIDADE: 6 de 6 medidas"]))
+
+    def test_comando_aceita_o_modo(self):
+        cmd = J.comando_root("f3", dev="0000:01:00.0", modo="velocidade", confirmar="nvme1n1", uid=1000,
+                             instalado=False)
+        self.assertEqual(cmd[cmd.index("--modo") + 1], "velocidade")
+        import acoes_root as A
+        self.assertEqual(J.MODOS_F3, A.MODOS_F3)

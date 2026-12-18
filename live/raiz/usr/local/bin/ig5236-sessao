@@ -1,0 +1,82 @@
+#!/bin/bash
+# Sessao do sistema live: abre o aplicativo em tela cheia (cage, sem area de trabalho) e, quando ele
+# fecha, mostra um menu simples. Renderizacao por software na tela do firmware (simpledrm): funciona
+# em qualquer placa de video. Tudo que o cage e o aplicativo escrevem vai para /run/ig5236/sessao.log
+# (e para o diario do sistema); se o aplicativo fechar com erro, salva um diagnostico no pendrive.
+export LANG=pt_BR.UTF-8
+export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-br}"
+export WLR_RENDERER=pixman
+export WLR_NO_HARDWARE_CURSORS=1
+export GSK_RENDERER=cairo
+export GDK_DEBUG=no-portals
+export GTK_A11Y=none
+LOG=/run/ig5236/sessao.log
+DEPURAR=""
+grep -qw "ig5236.depurar" /proc/cmdline && DEPURAR="-d"
+
+registra() { echo "[$(date '+%H:%M:%S')] $*" >> "$LOG"; logger -t ig5236-sessao -- "$*"; }
+
+# usa so a tela do firmware: outras placas (ex.: NVIDIA com driver sem saida de video) confundem o cage
+tela_do_firmware() {
+    local c
+    for c in /sys/class/drm/card[0-9]*; do
+        case "$(basename "$(readlink -f "$c/device/driver")" 2>/dev/null)" in
+            simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) echo "/dev/dri/$(basename "$c")"; return ;;
+        esac
+    done
+}
+
+diagnostico() {
+    echo "  Salvando um diagnóstico no pendrive..."
+    local onde
+    onde="$(sudo -n /usr/local/sbin/ig5236-diagnostico "$1" 2>&1 | tail -n 1)"
+    echo "  Salvo em: $onde"
+    echo "  (no Windows: pendrive RELATORIOS, pasta diagnostico)"
+    registra "diagnóstico ($1) salvo em: $onde"
+}
+
+registra "sessão iniciada em $(tty)"
+while true; do
+    clear
+    if [ -f /run/ig5236/sem-dados ]; then
+        echo
+        echo "  ATENÇÃO: $(cat /run/ig5236/sem-dados)"
+        echo
+        echo "  O aplicativo abre em 15 segundos (ou aperte Enter)."
+        read -r -t 15 _
+    fi
+    TELA="$(tela_do_firmware)"
+    if [ -n "$TELA" ]; then export WLR_DRM_DEVICES="$TELA"; else unset WLR_DRM_DEVICES; fi
+    registra "abrindo o aplicativo (tela: ${TELA:-escolha do cage})"
+    echo "  Abrindo o aplicativo..."
+    inicio=$SECONDS
+    cage $DEPURAR -s -- /usr/bin/ig5236-recuperacao >> "$LOG" 2>&1
+    cod=$?
+    registra "aplicativo fechou: código $cod depois de $((SECONDS - inicio)) s"
+    clear
+    echo
+    if [ "$cod" -ne 0 ]; then
+        echo "  O aplicativo fechou com erro (código $cod)."
+        tail -n 8 "$LOG" | sed 's/^/    /'
+        echo
+        diagnostico "app-erro-$cod"
+    fi
+    echo
+    echo "  Recuperação de SSD IG5236"
+    echo
+    echo "  1) Abrir o aplicativo de novo"
+    echo "  2) Desligar o computador"
+    echo "  3) Reiniciar"
+    echo "  4) Teclado: trocar entre ABNT2 (br) e americano (us) — agora: $XKB_DEFAULT_LAYOUT"
+    echo "  5) Salvar um diagnóstico no pendrive"
+    echo "  6) Linha de comando (para quem sabe o que está fazendo)"
+    echo
+    read -r -p "  Escolha [1]: " op
+    case "$op" in
+        2) systemctl poweroff ;;
+        3) systemctl reboot ;;
+        4) if [ "$XKB_DEFAULT_LAYOUT" = br ]; then export XKB_DEFAULT_LAYOUT=us; else export XKB_DEFAULT_LAYOUT=br; fi ;;
+        5) diagnostico menu; read -r -p "  Aperte Enter. " _ ;;
+        6) bash --norc --noprofile -i ;;
+    esac
+done

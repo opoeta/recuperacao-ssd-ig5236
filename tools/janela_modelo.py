@@ -809,7 +809,7 @@ PKEXEC = "pkexec"
 PYTHON_ROOT = "/usr/bin/python3"
 ACOES_ROOT = ("iommufd", "preparar", "desfazer", "executor", "estado", "dependencias", "smart", "apst", "f3", "nome")
 ACOES_USUARIO = ("baixar-upstream", "baixar-firmware", "importar-firmware", "verificar-firmware", "relatorio-pos")
-MODOS_F3 = ("rapido", "completo")
+MODOS_F3 = ("rapido", "completo", "velocidade")  # o ComboRow usa so os dois primeiros
 ID_ROM = "1dbe:5636"
 FRASE_PRONTO = "ESTOU PRONTO"
 PASTA_REAL = "/run/ig5236"
@@ -1887,6 +1887,7 @@ RE_F3 = re.compile(r"^\s*(Data LOST|Corrupted|Slightly changed|Overwritten):\s*(
 
 
 RE_RESULTADO_F3 = re.compile(r"^\s*RESULTADO (APROVADO|REPROVADO)\b")
+RE_FIM_VELOCIDADE = re.compile(r"^\s*RESULTADO VELOCIDADE\b")
 RE_PROGRESSO = re.compile(r"^\s*PROGRESSO (\d{1,3})%\s*$")
 
 
@@ -1901,6 +1902,8 @@ def classifica_f3(texto):
         return "ok" if m.group(2).strip().startswith("0.00 Byte") else "erro"
     if texto.lstrip().startswith("ETAPA "):
         return "etapa"
+    if RE_VELOCIDADE.match(texto) or RE_FIM_VELOCIDADE.match(texto):
+        return "ok"
     return classifica(texto)
 
 
@@ -1925,6 +1928,113 @@ def resultado_f3(linhas):
     if final is not None:
         return final and resultado is not False
     return resultado
+
+
+RE_VELOCIDADE = re.compile(r"^\s*VELOCIDADE (\w+) ([\d.]+) MB/s (\d+) IOPS \| (.+)$")
+
+# Referencia de fabrica (sequencial, MB/s), para comparar: Netac NV7000 2 TB (ficha tecnica)
+REFERENCIA_VELOCIDADE = {"seq_leitura": 7200, "seq_escrita": 6800}
+
+
+def velocidades(linhas):
+    """[(chave, rotulo, MB/s, IOPS)] medidos no fim do teste (a ultima medicao de cada chave vale)."""
+    achados = {}
+    for texto in linhas:
+        m = RE_VELOCIDADE.match(texto)
+        if m:
+            achados[m.group(1)] = (m.group(1), m.group(4).strip(), float(m.group(2)), int(m.group(3)))
+    return list(achados.values())
+
+
+def texto_velocidades(medidas):
+    """Resumo de uma linha por medicao, com a referencia de fabrica quando houver."""
+    linhas = []
+    for chave, rotulo, mbs, iops in medidas:
+        t = f"{rotulo}: {mbs:,.0f} MB/s".replace(",", ".")
+        if chave.startswith("rnd"):
+            t += f" ({iops:,} IOPS)".replace(",", ".")
+        ref = REFERENCIA_VELOCIDADE.get(chave)
+        if ref:
+            t += f" — {100 * mbs / ref:.0f}% dos {ref:,} MB/s da ficha".replace(",", ".")
+        linhas.append(t)
+    return "\n".join(linhas)
+
+
+RE_LIVRE = re.compile(r"^\s*Free space:\s*([\d.]+)\s*(Byte|KB|MB|GB|TB)s?\b")
+RE_ARQ_F3 = re.compile(r"^\s*(Creating|Validating) file (\d+)\.h2w")
+_UNIDADES = {"Byte": 1, "KB": 1 << 10, "MB": 1 << 20, "GB": 1 << 30, "TB": 1 << 40}
+# Fases do teste final, na ordem, com o peso de cada uma na barra de andamento
+FASES_F3 = (("preparar", "Preparar", 0.04), ("gravar", "Gravar", 0.43), ("ler", "Ler e conferir", 0.43),
+            ("velocidade", "Medir a velocidade", 0.10))
+
+
+def progresso_f3(linhas):
+    """{"fase", "fracao" (0 a 1, do teste inteiro), "texto"} lido do registro do teste final."""
+    modo, total, livre, fase = None, None, None, None
+    criados = conferidos = medidos = 0
+    for t in linhas:
+        if t.startswith("MODO "):
+            modo = t.split()[1]
+        elif t.lstrip().startswith("ETAPA "):
+            e = t.strip()[6:]
+            fase = ("preparar" if e.startswith(("apagando", "formatando")) else "gravar" if e.startswith("escrevendo")
+                    else "ler" if e.startswith("lendo") else "velocidade" if e.startswith("medindo") else fase)
+        elif RE_RESULTADO_F3.match(t) or RE_FIM_VELOCIDADE.match(t):
+            fase = "fim"
+        m = RE_LIVRE.match(t)
+        if m and livre is None:
+            livre = float(m.group(1)) * _UNIDADES[m.group(2)]
+        m = RE_ARQ_F3.match(t)
+        if m:
+            n = int(m.group(2))
+            if m.group(1) == "Creating":
+                criados = max(criados, n)
+            else:
+                conferidos = max(conferidos, n)
+        if RE_VELOCIDADE.match(t) or (t.startswith("VELOCIDADE ") and " falhou" in t):
+            medidos += 1
+    if livre:
+        total = max(1, int(-(-livre // (1 << 30))))
+        if modo == "rapido":
+            total = min(total, 100)
+    total = max(total or 0, criados, conferidos) or None
+    fases = fases_f3(modo)
+    pesos = {f: w for f, _, w in fases}
+    antes = lambda f: sum(w for g, _, w in fases[:[x for x, _, _ in fases].index(f)])
+    if fase is None:
+        return {"fase": None, "fracao": 0.0, "texto": "", "modo": modo}
+    if fase == "fim":
+        return {"fase": "fim", "fracao": 1.0, "modo": modo,
+                "texto": "Medição concluída" if modo == "velocidade" else "Teste concluído"}
+    if fase not in pesos:
+        fase = fases[0][0]
+    if fase == "preparar":
+        dentro, texto = 0.5, "Preparando o disco para o teste"
+    elif fase == "gravar":
+        dentro = criados / total if total else 0
+        texto = f"Gravando dados de teste: {criados} de {total} GB" if total else "Gravando dados de teste"
+    elif fase == "ler":
+        dentro = conferidos / total if total else 0
+        texto = f"Lendo e conferindo: {conferidos} de {total} GB" if total else "Lendo e conferindo"
+    else:
+        dentro = min(medidos / len(VELOCIDADE_CHAVES), 1)
+        texto = f"Medindo a velocidade: {min(medidos, len(VELOCIDADE_CHAVES))} de {len(VELOCIDADE_CHAVES)} testes"
+    return {"fase": fase, "fracao": min(1.0, antes(fase) + pesos[fase] * min(dentro, 1)), "texto": texto,
+            "modo": modo}
+
+
+def fases_f3(modo):
+    """As fases mostradas para o modo: so preparar e medir quando e so a velocidade."""
+    if modo == "velocidade":
+        return (("preparar", "Preparar", 0.1), ("velocidade", "Medir a velocidade", 0.9))
+    return FASES_F3
+
+
+VELOCIDADE_CHAVES = ("seq_escrita", "seq_leitura", "rnd32_escrita", "rnd32_leitura", "rnd1_escrita", "rnd1_leitura")
+# Linhas do grafico: (rotulo, chave da leitura, chave da escrita)
+GRAFICO_VELOCIDADE = (("Sequencial 1 MiB · fila 8", "seq_leitura", "seq_escrita"),
+                      ("Aleatório 4 KiB · fila 32", "rnd32_leitura", "rnd32_escrita"),
+                      ("Aleatório 4 KiB · fila 1", "rnd1_leitura", "rnd1_escrita"))
 
 
 def etapa_f3(linhas):

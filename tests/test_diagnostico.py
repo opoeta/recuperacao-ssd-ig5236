@@ -836,3 +836,11 @@ class TestResumoETerminal(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GitSoNoRepositorio(unittest.TestCase):
+    def test_instalado_nao_pede_git(self):
+        with mock.patch.object(D, "_instalado", return_value=True):
+            self.assertNotIn("git", [p for p, _, _ in D._programas()])
+        with mock.patch.object(D, "_instalado", return_value=False):
+            self.assertIn(("git", "git", True), D._programas())

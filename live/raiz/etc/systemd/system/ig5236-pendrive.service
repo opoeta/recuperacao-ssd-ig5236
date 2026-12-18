@@ -1,0 +1,16 @@
+[Unit]
+Description=Particoes de dados do pendrive da recuperacao IG5236
+After=local-fs.target systemd-udev-settle.service
+Before=getty@tty1.service
+ConditionPathIsMountPoint=/cdrom
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ig5236-pendrive
+ExecStop=/usr/local/sbin/ig5236-diagnostico desligando
+ExecStop=/usr/local/sbin/ig5236-copia-relatorios
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

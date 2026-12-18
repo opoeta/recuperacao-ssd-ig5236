@@ -1,0 +1,7 @@
+[Unit]
+Description=Copia os registros da recuperacao IG5236 para a particao FAT
+After=ig5236-pendrive.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ig5236-copia-relatorios

@@ -1,0 +1,7 @@
+// Sistema live: a pessoa da sessao pode usar as acoes do aplicativo sem digitar senha
+// (o sistema live nao tem senha). Fora do live, o pacote normal continua pedindo a senha.
+polkit.addRule(function (action, subject) {
+    if (action.id == "io.github.opoeta.RecuperacaoIG5236.root" && subject.user == "ig5236") {
+        return polkit.Result.YES;
+    }
+});

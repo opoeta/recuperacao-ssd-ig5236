@@ -1,0 +1,8 @@
+[Unit]
+Description=Diagnostico automatico 90 s depois do boot
+
+[Timer]
+OnBootSec=90s
+
+[Install]
+WantedBy=timers.target

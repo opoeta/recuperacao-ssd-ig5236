@@ -1,0 +1,2 @@
+# Sistema live: a sessao pode salvar o diagnostico no pendrive sem senha (so este programa)
+ig5236 ALL=(root) NOPASSWD: /usr/local/sbin/ig5236-diagnostico

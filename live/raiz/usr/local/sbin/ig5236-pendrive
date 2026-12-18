@@ -1,0 +1,180 @@
+#!/usr/bin/python3 -I
+"""Prepara o pendrive do sistema live para guardar os registros (roda como root, no boot).
+
+No pendrive gravado com a ISO, depois das particoes da ISO, cria (so na primeira vez e so no
+espaco livre do PROPRIO pendrive de onde o sistema subiu):
+  IG5236-DADOS  ext4, 512 MiB: registros e estado do aplicativo (precisam das permissoes do Linux)
+  RELATORIOS    FAT32, o resto: copia dos registros e relatorios, para ler no Windows
+
+Depois monta as duas e liga as pastas do aplicativo a IG5236-DADOS. Se o sistema nao subiu de um
+pendrive USB (CD, maquina virtual, Ventoy), nao toca em disco nenhum: o aplicativo funciona, mas
+os registros ficam so na memoria (aviso em /run/ig5236/sem-dados)."""
+import json, os, pwd, re, subprocess, sys, time
+
+USUARIO = "ig5236"
+DADOS, RELAT = "IG5236-DADOS", "RELATORIOS"  # FAT: no maximo 11 caracteres
+P_DADOS, P_RELAT = "/mnt/ig5236-dados", "/mnt/ig5236-relatorios"
+AVISO = "/run/ig5236/sem-dados"
+TAM_DADOS = 512 * 1024 * 1024
+MINIMO_LIVRE = TAM_DADOS + 64 * 1024 * 1024
+
+
+def rodar(*args, entrada=None):
+    r = subprocess.run(args, input=entrada, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"{args[0]} falhou: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def avisa(motivo):
+    os.makedirs(os.path.dirname(AVISO), exist_ok=True)
+    with open(AVISO, "w") as f:
+        f.write(motivo + "\n")
+    print(f"ig5236-pendrive: {motivo}", file=sys.stderr)
+
+
+def disco_do_sistema():
+    """O disco USB de onde o sistema live subiu, ou None."""
+    fonte = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "/cdrom"], capture_output=True, text=True).stdout.strip()
+    if not fonte.startswith("/dev/"):
+        return None
+    dados = json.loads(rodar("lsblk", "-J", "-p", "-s", "-o", "NAME,TYPE,TRAN,RM", fonte))
+    no = dados["blockdevices"][0]
+    while no.get("type") != "disk" and no.get("children"):
+        no = no["children"][0]
+    if no.get("type") != "disk":
+        return None
+    disco = no["name"]
+    info = json.loads(rodar("lsblk", "-J", "-d", "-p", "-o", "NAME,TRAN,RM,TYPE", disco))["blockdevices"][0]
+    if info.get("tran") != "usb" or "nvme" in disco:
+        return None
+    return disco
+
+
+def particoes(disco):
+    dados = json.loads(rodar("lsblk", "-J", "-p", "-o", "NAME,LABEL,TYPE", disco))
+    return {p.get("label"): p["name"] for p in dados["blockdevices"][0].get("children", []) if p.get("type") == "part"}
+
+
+ISO_PARTES = {"gpt": 3, "dos": 2}  # particoes que a ISO ja traz (xorriso): imagem, EFI e, na GPT, a folga
+
+
+def numero(no):
+    return int(re.search(r"(\d+)$", no).group(1))
+
+
+def espera_particoes(disco, nos):
+    """Avisa o kernel das particoes novas (o partx da erro nas que ja existem e estao em uso, como a
+    do proprio sistema: isso nao importa) e espera os dispositivos aparecerem."""
+    ns = sorted(numero(n) for n in nos)
+    subprocess.run(["partx", "-a", "-n", f"{ns[0]}:{ns[-1]}", disco], capture_output=True)
+    for _ in range(30):
+        subprocess.run(["udevadm", "settle"], capture_output=True)
+        if all(os.path.exists(n) for n in nos):
+            return
+        time.sleep(0.5)
+    raise RuntimeError("as particoes novas nao apareceram")
+
+
+def cria(disco):
+    """Acrescenta as duas particoes no espaco livre depois das da ISO (a tabela da ISO e GPT, como
+    a do Ubuntu; MBR tambem serve) e formata. Na GPT a tabela gravada com a ISO diz que o disco acaba
+    onde a ISO acaba: a tabela e reescrita com as mesmas particoes da ISO, indo ate o fim do pendrive.
+    Se um boot anterior criou as duas particoes mas nao chegou a formatar, so formata."""
+    tabela = json.loads(rodar("sfdisk", "-J", disco))["partitiontable"]
+    rotulo = tabela.get("label")
+    if rotulo == "gpt":
+        tipos = ("0FC63DAF-8483-4772-8E79-3D69D8477DE4", "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
+    elif rotulo == "dos":
+        tipos = ("83", "c")
+    else:
+        raise RuntimeError("tabela de particoes inesperada")
+    partes = sorted(tabela["partitions"], key=lambda p: p["start"])
+    da_iso, extras = partes[:ISO_PARTES[rotulo]], partes[ISO_PARTES[rotulo]:]
+    if extras:
+        if len(extras) != 2 or [e["type"].upper() for e in extras] != [t.upper() for t in tipos]:
+            raise RuntimeError("o pendrive tem outras particoes; grave a ISO nele de novo")
+        p3, p4 = extras[0]["node"], extras[1]["node"]
+        rotulos = particoes(disco)
+        espera_particoes(disco, (p3, p4))
+        # so formata a que falta: a de dados de um boot anterior guarda os registros
+        if rotulos.get(DADOS) != p3:
+            rodar("mkfs.ext4", "-q", "-F", "-L", DADOS, p3)
+        if rotulos.get(RELAT) != p4:
+            rodar("mkfs.vfat", "-F", "32", "-n", RELAT, p4)
+        rodar("udevadm", "settle")
+        return
+    else:
+        setor = tabela.get("sectorsize", 512)
+        total = int(rodar("blockdev", "--getsz", disco).strip()) * 512 // setor
+        fim = max(p["start"] + p["size"] for p in da_iso)
+        alinhado = 1024 * 1024 // setor
+        inicio = -(-fim // alinhado) * alinhado
+        tam_dados = TAM_DADOS // setor
+        reserva = 34 if rotulo == "gpt" else 0  # copia da GPT no fim do disco
+        if (total - reserva - inicio) * setor < MINIMO_LIVRE:
+            raise RuntimeError("pouco espaco livre no pendrive")
+        # as particoes da ISO ficam exatamente como estao; so muda o fim da area usavel e entram duas novas
+        script = [l for l in rodar("sfdisk", "-d", disco).splitlines() if not l.startswith("last-lba:")]
+        script += [f"start={inicio}, size={tam_dados}, type={tipos[0]}",
+                   f"start={inicio + tam_dados}, type={tipos[1]}"]
+        # na GPT, as entradas 2 a 4 do MBR feito pelo xorriso precisam ficar (algumas placas so dao boot
+        # com elas); o sfdisk escreveria um MBR so de protecao. Guarda e devolve, como o casper faz.
+        with open(disco, "rb") as f:
+            f.seek(462)
+            mbr = f.read(48)
+        rodar("sfdisk", "--no-reread", "--no-tell-kernel", "--force", "-q", disco, entrada="\n".join(script) + "\n")
+        if rotulo == "gpt":
+            with open(disco, "r+b") as f:
+                f.seek(462)
+                f.write(mbr)
+                f.flush()
+                os.fsync(f.fileno())
+        novas = {p["start"]: p["node"] for p in json.loads(rodar("sfdisk", "-J", disco))["partitiontable"]["partitions"]}
+        p3, p4 = novas[inicio], novas[inicio + tam_dados]
+    espera_particoes(disco, (p3, p4))
+    rodar("mkfs.ext4", "-q", "-F", "-L", DADOS, p3)
+    rodar("mkfs.vfat", "-F", "32", "-n", RELAT, p4)
+    rodar("udevadm", "settle")
+
+
+def liga(origem, destino, dono=None, modo=0o755):
+    os.makedirs(origem, exist_ok=True)
+    os.makedirs(destino, exist_ok=True)
+    if dono is not None:
+        os.chown(origem, dono, dono)
+        os.chown(destino, dono, dono)
+    os.chmod(origem, modo)
+    rodar("mount", "--bind", origem, destino)
+
+
+def main():
+    disco = disco_do_sistema()
+    if disco is None:
+        avisa("O sistema não subiu de um pendrive gravado com a ISO: os registros ficam só na memória.")
+        return 0
+    try:
+        p = particoes(disco)
+        if DADOS not in p or RELAT not in p:
+            cria(disco)
+            p = particoes(disco)
+        os.makedirs(P_DADOS, exist_ok=True)
+        os.makedirs(P_RELAT, exist_ok=True)
+        rodar("mount", "-o", "nosuid,nodev", p[DADOS], P_DADOS)
+        uid = pwd.getpwnam(USUARIO).pw_uid
+        rodar("mount", "-o", f"nosuid,nodev,noexec,uid={uid},gid={uid},fmask=0022,dmask=0022,utf8", p[RELAT], P_RELAT)
+        os.chmod(P_DADOS, 0o755)
+        liga(os.path.join(P_DADOS, "registros"), "/var/log/ig5236")
+        liga(os.path.join(P_DADOS, "var-lib"), "/var/lib/ig5236")
+        casa = pwd.getpwnam(USUARIO).pw_dir
+        for d in (os.path.join(casa, ".local"), os.path.join(casa, ".local", "state")):
+            os.makedirs(d, exist_ok=True)
+            os.chown(d, uid, uid)
+        liga(os.path.join(P_DADOS, "estado"), os.path.join(casa, ".local", "state", "ig5236"), dono=uid, modo=0o700)
+    except (RuntimeError, OSError, KeyError, ValueError, IndexError) as e:
+        avisa(f"Não consegui preparar o pendrive ({e}): os registros ficam só na memória.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

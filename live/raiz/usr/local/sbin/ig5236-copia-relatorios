@@ -1,0 +1,49 @@
+#!/usr/bin/python3 -I
+"""Copia os registros e relatorios para a particao FAT do pendrive (RELATORIOS), para ler no
+Windows. So copia o que mudou. Roda de tempos em tempos, ao fechar o aplicativo e ao desligar."""
+import os, shutil, sys
+
+DESTINO = "/mnt/ig5236-relatorios"
+ORIGENS = (("/var/log/ig5236", "registros"),
+           ("/home/ig5236/.local/state/ig5236/logs", "relatorios"))
+LEIA = """Recuperação de SSD IG5236 — cópias dos registros
+
+registros\\   o que o aplicativo fez: verificações, gravação, testes (abra no Bloco de Notas)
+relatorios\\  relatórios da Pós-recuperação
+
+Estes arquivos são cópias. Os originais ficam na partição IG5236-DADOS do mesmo pendrive.
+"""
+
+
+def main():
+    if not os.path.ismount(DESTINO):
+        return 0
+    for origem, nome in ORIGENS:
+        if not os.path.isdir(origem):
+            continue
+        alvo = os.path.join(DESTINO, nome)
+        os.makedirs(alvo, exist_ok=True)
+        for arq in sorted(os.listdir(origem)):
+            de = os.path.join(origem, arq)
+            if not os.path.isfile(de) or os.path.islink(de):
+                continue
+            para = os.path.join(alvo, arq)
+            try:
+                st = os.stat(de)
+                if os.path.exists(para) and os.path.getsize(para) == st.st_size and \
+                        abs(os.path.getmtime(para) - st.st_mtime) < 2:
+                    continue
+                shutil.copyfile(de, para)
+                os.utime(para, (st.st_atime, st.st_mtime))
+            except OSError as e:
+                print(f"ig5236-copia-relatorios: {arq}: {e}", file=sys.stderr)
+    leia = os.path.join(DESTINO, "LEIA-ME.txt")
+    if not os.path.exists(leia):
+        with open(leia, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(LEIA)
+    os.sync()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

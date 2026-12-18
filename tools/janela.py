@@ -26,7 +26,8 @@ import argparse, os, queue, sys, threading, time, traceback
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+gi.require_version("Graphene", "1.0")
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import janela_modelo as J
@@ -101,6 +102,77 @@ def rotulo(texto="", classes=(), selecionavel=False, **kw):
 def margens(w, m=12):
     w.set_margin_top(m), w.set_margin_bottom(m), w.set_margin_start(m), w.set_margin_end(m)
     return w
+
+
+class GraficoVelocidade(Gtk.Widget):
+    """Barras de leitura e escrita de cada teste de velocidade (cada linha na sua propria escala,
+    para o aleatorio de fila 1 nao sumir ao lado do sequencial). No sequencial, um traco marca a
+    velocidade da ficha tecnica. Desenhado com o snapshot do GTK (sem cairo)."""
+    LEITURA, ESCRITA = "#3584e4", "#2ec27e"
+
+    def __init__(self):
+        super().__init__(hexpand=True, height_request=300)
+        self.medidas = {}
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Gráfico da velocidade do disco"])
+
+    def definir(self, medidas):
+        self.medidas = {c: (mbs, iops) for c, _r, mbs, iops in medidas}
+        texto = "; ".join(f"{r}: {mbs:.0f} MB/s" for _c, r, mbs, _i in medidas)
+        self.update_property([Gtk.AccessibleProperty.DESCRIPTION], [texto or "sem medidas"])
+        self.queue_draw()
+
+    @staticmethod
+    def _cor(texto, alfa=1.0):
+        c = Gdk.RGBA()
+        c.parse(texto)
+        c.alpha = alfa
+        return c
+
+    def _texto(self, sn, x, y, texto, cor, negrito=False, direita=False, tamanho=10):
+        cam = self.create_pango_layout(texto)
+        cam.set_font_description(Pango.FontDescription.from_string(f"Sans {'Bold ' if negrito else ''}{tamanho}"))
+        w, h = cam.get_pixel_size()
+        sn.save()
+        sn.translate(Graphene.Point().init(x - w if direita else x, y - h / 2))
+        sn.append_layout(cam, cor)
+        sn.restore()
+
+    def _ret(self, sn, cor, x, y, w, h):
+        sn.append_color(cor, Graphene.Rect().init(x, y, w, h))
+
+    def do_snapshot(self, sn):
+        largura, altura = self.get_width(), self.get_height()
+        frente = self.get_color()
+        fraco = self._cor("#888888")
+        le, es = self._cor(self.LEITURA), self._cor(self.ESCRITA)
+        x0, topo, barra_h = 4, 30, 22
+        self._ret(sn, le, x0, 6, 12, 12)
+        self._texto(sn, x0 + 18, 12, "Leitura", frente)
+        self._ret(sn, es, x0 + 92, 6, 12, 12)
+        self._texto(sn, x0 + 110, 12, "Escrita", frente)
+        self._ret(sn, frente, largura - 112, 4, 2, 16)
+        self._texto(sn, largura - 4, 12, "ficha técnica", fraco, direita=True, tamanho=9)
+        bloco = (altura - topo) / len(J.GRAFICO_VELOCIDADE)
+        larg = max(40, largura - x0 - 190)
+        for i, (titulo, c_le, c_es) in enumerate(J.GRAFICO_VELOCIDADE):
+            y = topo + i * bloco
+            self._texto(sn, x0, y + 10, titulo, frente, negrito=True)
+            valores = [self.medidas.get(c_le), self.medidas.get(c_es)]
+            refs = [J.REFERENCIA_VELOCIDADE.get(c_le), J.REFERENCIA_VELOCIDADE.get(c_es)]
+            escala = max([v[0] for v in valores if v] + [r for r in refs if r] + [1]) * 1.12
+            for k, (v, ref, cor) in enumerate(zip(valores, refs, (le, es))):
+                yb = y + 22 + k * (barra_h + 6)
+                self._ret(sn, self._cor("#888888", 0.18), x0, yb, larg, barra_h)
+                if v:
+                    self._ret(sn, cor, x0, yb, max(2, larg * v[0] / escala), barra_h)
+                    texto = f"{v[0]:,.0f} MB/s".replace(",", ".")
+                    if titulo.startswith("Aleatório"):
+                        texto += f" · {v[1]:,.0f} IOPS".replace(",", ".")
+                    self._texto(sn, x0 + larg + 8, yb + barra_h / 2, texto, frente, negrito=True)
+                else:
+                    self._texto(sn, x0 + larg + 8, yb + barra_h / 2, "—", fraco)
+                if ref:
+                    self._ret(sn, frente, x0 + larg * ref / escala - 1, yb - 3, 2, barra_h + 6)
 
 
 class VisorRegistro(Gtk.Box):
@@ -269,6 +341,10 @@ class Janela(Adw.ApplicationWindow):
             self.pilha.add_named(construir(), nome)
         self.titulo = Adw.WindowTitle(title="", subtitle="")
         barra = Adw.HeaderBar(title_widget=self.titulo)
+        conteudo = Adw.ButtonContent(icon_name="format-justify-left-symbolic", label="_Console", use_underline=True)
+        self.b_console = Gtk.ToggleButton(child=conteudo, tooltip_text="Mostrar os registros em texto, ao vivo (F12)")
+        self.b_console.connect("toggled", self._seguro(lambda *_: self._aplica_console()))
+        barra.pack_end(self.b_console)
         self.faixa = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False)
         self.faixa.add_css_class("faixa-simulacao")
         corpo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -284,6 +360,10 @@ class Janela(Adw.ApplicationWindow):
             atalhos.add_shortcut(Gtk.Shortcut.new(
                 Gtk.ShortcutTrigger.parse_string(f"<Control>{i}"),
                 Gtk.CallbackAction.new(self._seguro(lambda *_a, n=nome: self._mostra_pagina(n) or True, True))))
+        atalhos.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("F12"),
+            Gtk.CallbackAction.new(self._seguro(lambda *_a: self.b_console.set_active(not self.b_console.get_active())
+                                                or True, True))))
         self.add_controller(atalhos)
         Adw.StyleManager.get_default().connect("notify::dark", self._seguro(lambda *_: self._pinta_figuras()))
 
@@ -562,8 +642,18 @@ class Janela(Adw.ApplicationWindow):
         return False
 
     def _mostra_visor_acao(self):
-        """O registro da acao fica sempre a vista quando tem algo; vazio, some (nada de caixa preta)."""
-        self.visor_acao.set_visible(bool(self.visor_acao.linhas))
+        """O registro da acao so aparece com o Console ligado (e quando tem algo)."""
+        self.visor_acao.set_visible(self._console() and bool(self.visor_acao.linhas))
+
+    def _console(self):
+        b = getattr(self, "b_console", None)
+        return bool(b and b.get_active())
+
+    def _aplica_console(self):
+        """Liga/desliga os registros em texto de todas as telas (a parte visual fica sempre)."""
+        self._mostra_visor_acao()
+        self.visor_f3.set_visible(self._console() and bool(self.visor_f3.linhas))
+        self._atualiza_fluxo()
 
     def _acao_pronta(self, descricao, r, ao_ok, ao_fim, passo):
         self._ocupado = False
@@ -1074,10 +1164,10 @@ class Janela(Adw.ApplicationWindow):
         pagina.add(grupo)
 
         grupo = Adw.PreferencesGroup(
-            title="4. Testar o disco inteiro",
+            title="4. Testar o disco inteiro e medir a velocidade",
             description="O SSD mostrar a capacidade real ainda não prova que ele é confiável. Este teste grava "
-                        "dados conhecidos e lê de volta. ELE APAGA TUDO QUE ESTIVER NO SSD. O teste continua mesmo "
-                        "se a janela for fechada.")
+                        "dados conhecidos e lê de volta; no fim, mede a velocidade de leitura e escrita. ELE APAGA "
+                        "TUDO QUE ESTIVER NO SSD. O teste continua mesmo se a janela for fechada.")
         self.escolha_f3 = Adw.ComboRow(title="Tamanho do teste", model=Gtk.StringList.new([
             "Rápido — cerca de 100 GB (alguns minutos)", "Completo — o disco inteiro (pode levar horas)"]))
         self.linha_f3 = Adw.ActionRow(title="Teste de gravação e leitura", use_markup=False, title_lines=0,
@@ -1086,11 +1176,47 @@ class Janela(Adw.ApplicationWindow):
         self.linha_f3.add_prefix(self.icone_f3)
         self.b_f3 = self._botao("_Testar o disco…", self._f3, "destructive-action", acao=True)
         self.linha_f3.add_suffix(self.b_f3)
+        self.linha_vel = Adw.ActionRow(
+            title="Só medir a velocidade",
+            subtitle="Sem o teste de dados: prepara o disco em segundos e mede a leitura e a escrita "
+                     "(1 a 2 minutos). Também apaga o SSD.", use_markup=False, title_lines=0, subtitle_lines=0)
+        self.linha_vel.add_prefix(self._icone("power-profile-performance-symbolic", "dim-label"))
+        self.b_vel = self._botao("_Medir a velocidade…", lambda: self._f3("velocidade"), acao=True)
+        self.linha_vel.add_suffix(self.b_vel)
         self.visor_f3 = VisorRegistro(compacto=True, altura=200)
         self.visor_f3.set_visible(False)
-        for w in (self.escolha_f3, self.linha_f3, self.visor_f3):
+        # andamento visual: as fases do teste e uma barra
+        self.caixa_and_f3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False, margin_top=10)
+        fases = Gtk.Box(spacing=6, homogeneous=True)
+        self._fases_f3 = {}
+        self._caixas_f3 = {}
+        for chave, titulo, _peso in J.FASES_F3:
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self._caixas_f3[chave] = caixa
+            img = Gtk.Image(icon_name="radio-symbolic", pixel_size=28)
+            caixa.append(img)
+            caixa.append(Gtk.Label(label=titulo, wrap=True, justify=Gtk.Justification.CENTER, css_classes=["caption"]))
+            fases.append(caixa)
+            self._fases_f3[chave] = img
+        self.barra_f3 = Gtk.ProgressBar(show_text=True)
+        self.barra_f3.update_property([Gtk.AccessibleProperty.LABEL], ["Andamento do teste"])
+        self.rotulo_and_f3 = Gtk.Label(css_classes=["dim-label"])
+        for w in (fases, self.barra_f3, self.rotulo_and_f3):
+            self.caixa_and_f3.append(w)
+        for w in (self.escolha_f3, self.linha_f3, self.linha_vel, self.caixa_and_f3, self.visor_f3):
             grupo.add(w)
         pagina.add(grupo)
+
+        self.grupo_vel = Adw.PreferencesGroup(
+            title="Velocidade do disco",
+            description="Medida no fim do teste ou pelo botão “Medir a velocidade”. Cada linha tem a sua escala; no "
+                        "sequencial, o traço marca a velocidade da ficha técnica.")
+        self.grafico_vel = GraficoVelocidade()
+        quadro = Gtk.Frame(child=margens(self.grafico_vel, 10))
+        quadro.add_css_class("card")
+        self.grupo_vel.add(quadro)
+        self.grupo_vel.set_visible(False)
+        pagina.add(self.grupo_vel)
 
         grupo = Adw.PreferencesGroup(
             title="5. Nome do SSD (opcional)",
@@ -1165,10 +1291,10 @@ class Janela(Adw.ApplicationWindow):
         self.linha_smart.set_subtitle((nome + (". Lido." if pos.get("smart") else "")) if disco else sem_disco)
         pode_f3 = cortou and disco is not None and bool(disco["disco"]) and not self.f3_ativo
         self._pode(self.b_f3, pode_f3)
+        self._pode(self.b_vel, pode_f3)
         f3 = pos.get("f3")
         if self.f3_ativo:
-            agora = J.etapa_f3([t for t, _ in self.visor_f3.linhas])
-            texto, icone, classe = (f"Teste em andamento{': ' + agora if agora else ''}. Acompanhe abaixo.",
+            texto, icone, classe = ("Teste em andamento: acompanhe abaixo. Ele continua mesmo com a janela fechada.",
                                     "content-loading-symbolic", "accent")
         elif f3 is True:
             texto, icone, classe = "Teste concluído: nenhum dado perdido (Data LOST: 0.00 Byte).", "object-select-symbolic", "success"
@@ -1180,6 +1306,27 @@ class Janela(Adw.ApplicationWindow):
         else:
             texto, icone, classe = (nome if disco else sem_disco), "dialog-information-symbolic", "dim-label"
         self.linha_f3.set_subtitle(texto)
+        linhas_f3 = [t for t, _ in self.visor_f3.linhas]
+        medidas = J.velocidades(linhas_f3)
+        self.grafico_vel.definir(medidas)
+        self.grupo_vel.set_visible(bool(medidas))
+        prog = J.progresso_f3(linhas_f3)
+        self.caixa_and_f3.set_visible(prog["fase"] is not None)
+        if prog["fase"]:
+            self.barra_f3.set_fraction(prog["fracao"])
+            self.barra_f3.set_text(f"{100 * prog['fracao']:.0f}%")
+            self.rotulo_and_f3.set_label(prog["texto"])
+            ordem = [c for c, _t, _p in J.fases_f3(prog["modo"])]
+            for chave, caixa in self._caixas_f3.items():
+                caixa.set_visible(chave in ordem)
+            atual = len(ordem) if prog["fase"] == "fim" else ordem.index(prog["fase"])
+            for i, chave in enumerate(ordem):
+                img = self._fases_f3[chave]
+                feito = i < atual
+                img.set_from_icon_name("object-select-symbolic" if feito else
+                                       "content-loading-symbolic" if i == atual and self.f3_ativo else "radio-symbolic")
+                img.set_css_classes(["success"] if feito else ["accent"] if i == atual else ["dim-label"])
+        self.visor_f3.set_visible(self._console() and bool(self.visor_f3.linhas))
         self.icone_f3.set_from_icon_name(icone)
         self.icone_f3.set_css_classes([classe])
         self._pode(self.b_apst, cortou)
@@ -1517,30 +1664,32 @@ class Janela(Adw.ApplicationWindow):
                                                       timeout=900, matar=False),
                        destrutivo=False)
 
-    def _f3(self):
+    def _f3(self, modo=None):
         disco = self._disco_pos()
         if not disco or not disco["disco"]:
             return
         if disco["montado"]:
             self._erro("O disco está em uso", "Desmonte o disco no gerenciador de arquivos e tente de novo.")
             return
-        modo = J.MODOS_F3[self.escolha_f3.get_selected()]
+        modo = modo or J.MODOS_F3[self.escolha_f3.get_selected()]
+        so_vel = modo == "velocidade"
 
         def lancado(r):
             self.f3_ativo = True
-            self.estado.marca_pos("f3", None)
+            if not so_vel:  # medir a velocidade nao apaga o resultado do teste de dados
+                self.estado.marca_pos("f3", None)
             self.visor_f3.limpar()
             self._abre_cauda(r["dados"].get("f3_log"))
             self._atualiza_pos()
 
         self._pergunta(
-            f"Apagar o disco {disco['disco']} e testar?",
+            f"Apagar o disco {disco['disco']} e {'medir a velocidade' if so_vel else 'testar'}?",
             f"TUDO o que estiver no disco {disco['disco']} ({disco['titulo']}, "
             f"{J.capacidade_legivel(disco['tamanho_bytes'])}) será APAGADO. Não há como desfazer.\n\n"
             f"Confira se este é mesmo o SSD recuperado e não outro disco. Para confirmar, digite o nome do disco: "
             f"{disco['disco']}",
-            "Apagar e testar",
-            lambda: self._acao("Iniciar o teste do disco",
+            "Apagar e medir" if so_vel else "Apagar e testar",
+            lambda: self._acao("Medir a velocidade do disco" if so_vel else "Iniciar o teste do disco",
                                lambda: J.comando_root("f3", dev=disco["dev"], modo=modo, confirmar=disco["disco"]),
                                senha=True, ao_ok=lancado, repetir=False, timeout=900, matar=False),
             digitar=disco["disco"])
@@ -1553,7 +1702,7 @@ class Janela(Adw.ApplicationWindow):
         if self.cauda_f3 is None or self.cauda_f3.caminho != real:
             self.cauda_f3 = J.Cauda(real)
             self.visor_f3.limpar()
-        self.visor_f3.set_visible(True)
+        self.visor_f3.set_visible(self._console())
 
     def _consulta_f3(self):
         """Pergunta (sem senha) se ha um teste do disco rodando; a resposta chega por idle."""
@@ -1584,8 +1733,7 @@ class Janela(Adw.ApplicationWindow):
         novas = self.cauda_f3.ler()
         if novas:
             self.visor_f3.acrescentar([(l, J.classifica_f3(l)) for l in novas])
-            if any(l.lstrip().startswith("ETAPA ") for l in novas):
-                self._atualiza_pos()
+            self._atualiza_pos()
         if final:
             resultado = J.resultado_f3([t for t, _ in self.visor_f3.linhas])
             if resultado is not None and self.estado["pos"].get("f3") is None and self.estado["pos"].get("cortou"):
@@ -1765,12 +1913,7 @@ class Janela(Adw.ApplicationWindow):
         topo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         cabeca = Gtk.Box(spacing=12)
         self.rotulo_passo = rotulo(classes=("title-2",), hexpand=True)
-        self.botao_registro = Gtk.ToggleButton(label="Registro em tempo _real", use_underline=True, active=True,
-                                               valign=Gtk.Align.CENTER,
-                                               tooltip_text="Mostrar ou recolher o registro (ele continua sendo gravado)")
-        self.botao_registro.connect("toggled", self._seguro(lambda *_: self._atualiza_fluxo()))
         cabeca.append(self.rotulo_passo)
-        cabeca.append(self.botao_registro)
         self.rotulo_passo_sub = rotulo(classes=("dim-label",))
         self.barra_progresso = Gtk.ProgressBar(margin_top=6)
         self.barra_progresso.update_property([Gtk.AccessibleProperty.LABEL], ["Progresso das etapas"])
@@ -2125,7 +2268,7 @@ class Janela(Adw.ApplicationWindow):
         self.botao_ir_pos.set_visible(real_concluida)
         self.botao_nova.set_css_classes([] if real_concluida else ["suggested-action"])
         # registro recolhivel: no lugar dele, a ilustracao do momento
-        mostra = self.botao_registro.get_active()
+        mostra = self._console()
         self.registro.set_visible(mostra)
         hold_final = m.pedido is not None and m.pedido.get("modo") == "hold" and m.fim_gravacao
         self.figuras_fluxo.set_visible(not mostra and not hold_final)  # no hold final a figura ja esta no painel
@@ -2200,7 +2343,7 @@ class Janela(Adw.ApplicationWindow):
         """Tira o foco de dentro do painel do pedido antes de esconde-lo ou desabilitar o campo."""
         foco = self.get_focus()
         if foco is not None and foco.is_ancestor(self.painel):
-            self.botao_registro.grab_focus()
+            self.b_console.grab_focus()
 
     def _atualiza_botoes(self):
         m = self.modelo

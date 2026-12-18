@@ -11,7 +11,8 @@ sistema). So existem as acoes abaixo; nada de comando livre, caminho ou ambiente
                                          systemd); com o nome, o run o grava no CONF
     smart --dev ...                      SMART do SSD (so leitura)
     apst                                 desliga o APST no GRUB (com backup)
-    f3 --dev ... --modo rapido|completo --confirmar NOME --uid UID   APAGA o SSD e testa com F3
+    f3 --dev ... --modo rapido|completo|velocidade --confirmar NOME --uid UID   APAGA o SSD e testa com F3
+         (velocidade: so prepara a particao e mede a velocidade, sem o F3)
     nome --dev ... (--modelo M --serie S | --voltar)   grava o nome escolhido no SSD recuperado, com
                                          copia do bloco antes; --voltar regrava a copia mais recente
   python3 tools/acoes_root.py estado     (nao precisa de root)
@@ -36,7 +37,7 @@ VENDOR, ID_ROM = 0x1DBE, 0x5636
 RE_DEV = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
 PIN_PADRAO = "7b2f464871f6c2443691114046c7689e5bba4e4d"
 PACOTES = ["git", "python3", "python3-gi", "gir1.2-gtk-4.0", "gir1.2-adw-1", "pciutils", "nvme-cli",
-           "smartmontools", "f3", "parted", "e2fsprogs"]
+           "smartmontools", "f3", "parted", "e2fsprogs", "fio"]
 APST = "nvme_core.default_ps_max_latency_us=0"
 # Seguranca contra desligar/suspender no meio da gravacao (o processo que segura o SSD nao pode morrer)
 INIBE = ["systemd-inhibit", "--what=shutdown:sleep:idle:handle-power-key:handle-suspend-key:"
@@ -68,6 +69,29 @@ def comando(args, timeout=30, vivo=False):
         return p.wait(), "\n".join(linhas[-60:])
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, str(e)
+
+
+# Medicao de velocidade no fim do teste F3 (estilo CrystalDiskMark): (chave, rotulo, bs, fila, modo fio)
+VELOCIDADE = (
+    ("seq_escrita", "Sequencial 1 MiB, fila 8 — escrita", "1m", 8, "write"),
+    ("seq_leitura", "Sequencial 1 MiB, fila 8 — leitura", "1m", 8, "read"),
+    ("rnd32_escrita", "Aleatório 4 KiB, fila 32 — escrita", "4k", 32, "randwrite"),
+    ("rnd32_leitura", "Aleatório 4 KiB, fila 32 — leitura", "4k", 32, "randread"),
+    ("rnd1_escrita", "Aleatório 4 KiB, fila 1 — escrita", "4k", 1, "randwrite"),
+    ("rnd1_leitura", "Aleatório 4 KiB, fila 1 — leitura", "4k", 1, "randread"),
+)
+VELOCIDADE_TAMANHO, VELOCIDADE_SEGUNDOS = "4G", 8
+MODOS_F3 = ("rapido", "completo", "velocidade")
+
+
+def le_fio(saida, leitura):
+    """(bytes por segundo, IOPS) do JSON do fio, ou None. A saida pode ter avisos antes/depois do JSON."""
+    try:
+        dados = json.loads(saida[saida.index("{"):saida.rindex("}") + 1])
+        lado = dados["jobs"][0]["read" if leitura else "write"]
+        return float(lado["bw_bytes"]), float(lado["iops"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def escreve(caminho, valor):
@@ -413,7 +437,7 @@ class Acoes:
                 "backup": backup}
 
     def f3(self, end, modo, confirmar, uid):
-        if modo not in ("rapido", "completo"):
+        if modo not in MODOS_F3:
             raise Recusa("modo inválido")
         quem = os.environ.get("PKEXEC_UID")
         if quem is not None and quem.isdigit() and int(quem) != uid:
@@ -432,7 +456,8 @@ class Acoes:
         cod, saida = self.rodar(cmd, 30)
         if cod != 0:
             raise Recusa(f"Não consegui iniciar o teste: {saida}")
-        return {"mensagem": f"Teste F3 ({modo}) iniciado em {bloco}.", "log": nome_log}
+        texto = "Medição de velocidade" if modo == "velocidade" else f"Teste F3 ({modo})"
+        return {"mensagem": f"{texto} iniciado em {bloco}.", "log": nome_log}
 
     def confere_f3(self, end, confirmar):
         self.confere_dev(end, aceitar_id=True)
@@ -460,6 +485,7 @@ class Acoes:
         bloco = self.confere_f3(end, confirmar)
         disco = os.path.join(self.dev, bloco)
         part = disco + "p1"
+        print(f"MODO {modo}", flush=True)
         print(f"ETAPA apagando: criando tabela GPT e uma partição de teste em {bloco}", flush=True)
         for args in (["parted", "-s", disco, "mklabel", "gpt", "mkpart", "teste-f3", "ext4", "1MiB", "100%"],
                      ["partprobe", disco], ["udevadm", "settle"]):
@@ -482,11 +508,22 @@ class Acoes:
             fonte = self.rodar(["findmnt", "-n", "-o", "SOURCE", ponto], 10)[1].strip()
             if fonte != part:
                 raise Recusa("A partição montada não é a do SSD. Teste cancelado para não encher outro disco.")
+            if modo == "velocidade":
+                medidas = self.mede_velocidade(ponto)
+                print(f"RESULTADO VELOCIDADE: {len(medidas)} de {len(VELOCIDADE)} medidas", flush=True)
+                return {"mensagem": f"Velocidade medida ({len(medidas)} de {len(VELOCIDADE)} testes).",
+                        "medidas": len(medidas)}
             limite = ["--end-at=100"] if modo == "rapido" else []
             print("ETAPA escrevendo (f3write)", flush=True)
             cod, _ = self.rodar(["f3write"] + limite + [ponto], 7 * 24 * 3600, vivo=True)
             print("ETAPA lendo (f3read)", flush=True)
             cod, saida = self.rodar(["f3read", ponto], 7 * 24 * 3600, vivo=True)
+            for h2w in glob.glob(os.path.join(ponto, "*.h2w")):
+                os.unlink(h2w)
+            try:
+                self.mede_velocidade(ponto)
+            except (Recusa, OSError) as e:  # a medicao nunca muda o resultado do F3
+                print(f"VELOCIDADE não medida: {e}", flush=True)
         finally:
             for h2w in glob.glob(os.path.join(ponto, "*.h2w")):
                 os.unlink(h2w)
@@ -501,6 +538,35 @@ class Acoes:
               flush=True)
         return {"mensagem": "Teste F3 aprovado: nenhum dado perdido." if bom else "Teste F3 encontrou perda de dados.",
                 "aprovado": bom}
+
+    def mede_velocidade(self, ponto):
+        """Mede a velocidade num arquivo da particao de teste (ja vazia). Cada linha vai para o registro."""
+        if self.rodar is comando and not shutil.which("fio"):
+            print("VELOCIDADE não medida: falta o programa fio (use \"Instalar dependências\").", flush=True)
+            return []
+        print("ETAPA medindo a velocidade (fio)", flush=True)
+        self.rodar(["sync"], 600)
+        self.rodar(["fstrim", ponto], 1200)  # devolve ao SSD o espaco que o F3 encheu
+        arquivo = os.path.join(ponto, "ig5236-velocidade.dat")
+        resultados = []
+        try:
+            for chave, rotulo, bs, fila, modo in VELOCIDADE:
+                cod, saida = self.rodar(
+                    ["fio", f"--name={chave}", f"--filename={arquivo}", f"--size={VELOCIDADE_TAMANHO}", f"--bs={bs}",
+                     f"--iodepth={fila}", "--numjobs=1", f"--rw={modo}", "--direct=1", "--ioengine=libaio",
+                     f"--runtime={VELOCIDADE_SEGUNDOS}", "--time_based", "--ramp_time=2", "--invalidate=1",
+                     "--output-format=json"], 600)
+                medido = le_fio(saida, "read" in modo) if cod == 0 else None
+                if medido is None:
+                    print(f"VELOCIDADE {chave} falhou: {saida[-200:]}", flush=True)
+                    continue
+                bps, iops = medido
+                resultados.append((chave, bps, iops))
+                print(f"VELOCIDADE {chave} {bps / 1e6:.1f} MB/s {iops:.0f} IOPS | {rotulo}", flush=True)
+        finally:
+            if os.path.lexists(arquivo):
+                os.unlink(arquivo)
+        return resultados
 
     def pasta_copias(self):
         return pasta_nossa(os.path.join(os.path.dirname(self.fw_root), "config-ssd"), 0o700)
@@ -655,7 +721,7 @@ def main(argv=None, acoes=None):
     s.add_argument("--serie")
     s = sub.add_parser("f3")
     s.add_argument("--dev", required=True)
-    s.add_argument("--modo", choices=("rapido", "completo"), required=True)
+    s.add_argument("--modo", choices=MODOS_F3, required=True)
     s.add_argument("--confirmar", required=True)
     s.add_argument("--uid", type=int, required=True)
     s = sub.add_parser("nome")
@@ -665,7 +731,7 @@ def main(argv=None, acoes=None):
     s.add_argument("--serie")
     s = sub.add_parser("f3-trabalho")  # interno: so a unidade systemd do F3 chama
     s.add_argument("--dev", required=True)
-    s.add_argument("--modo", choices=("rapido", "completo"), required=True)
+    s.add_argument("--modo", choices=MODOS_F3, required=True)
     s.add_argument("--confirmar", required=True)
     s.add_argument("--log", required=True)
     a = a.parse_args(argv)

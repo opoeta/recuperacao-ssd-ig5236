@@ -1,5 +1,7 @@
 # 03 — Linux, passo a passo (método testado)
 
+> **Prefere sem terminal?** O [aplicativo](11-aplicativo.md) faz estes mesmos passos numa janela, com as mesmas travas. Este guia é o caminho por scripts, herdado do guia original que inspirou o projeto.
+
 Todos os comandos abaixo são rodados **na raiz do repositório**. Cada passo tem o script correspondente em `scripts/linux/`.
 
 > Este é o único caminho que **testamos de ponta a ponta**. Sistema usado: Ubuntu 24.04, kernel 6.8.0, Python 3.12, placa AMD X370, SSD no slot M.2 (link Gen3 x4), sistema operacional num SSD SATA separado.

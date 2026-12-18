@@ -1,0 +1,62 @@
+#!/bin/bash
+# Junta num arquivo de texto tudo que ajuda a descobrir por que o sistema live ou o aplicativo nao
+# funcionou: boot, discos, video, servicos e o registro da sessao (cage + aplicativo).
+# Salva na particao FAT do pendrive (RELATORIOS\diagnostico, legivel no Windows) e na de dados.
+# Roda sozinho 90 s depois do boot, quando o aplicativo fecha com erro e ao desligar; tambem pelo menu.
+set -u
+MOTIVO="${1:-manual}"
+QUANDO="$(date +%Y%m%d-%H%M%S)"
+TMP="$(mktemp /run/ig5236-diag.XXXXXX)"
+
+secao() { printf '\n===== %s =====\n' "$1"; }
+cmd() { secao "$*"; timeout 30 "$@" 2>&1 | head -n "${LIMITE:-400}"; }
+
+{
+    echo "Diagnóstico do sistema live da recuperação IG5236"
+    echo "motivo: $MOTIVO   data: $(date '+%d/%m/%Y %H:%M:%S')   ligado há: $(cut -d' ' -f1 /proc/uptime) s"
+    cmd cat /proc/cmdline
+    cmd cat /cdrom/.disk/info
+    secao "avisos do sistema live"; cat /run/ig5236/sem-dados 2>/dev/null || echo "(nenhum)"
+    cmd systemctl --failed --no-pager
+    cmd systemctl status --no-pager -l ig5236-pendrive.service getty@tty1.service
+    cmd lsblk -o NAME,SIZE,TYPE,TRAN,RM,MODEL,LABEL,FSTYPE,PARTTYPENAME,MOUNTPOINTS
+    cmd findmnt -l -o TARGET,SOURCE,FSTYPE,OPTIONS
+    for d in $(lsblk -dn -o NAME,TRAN | awk '$2 == "usb" {print $1}'); do cmd sfdisk -l "/dev/$d"; done
+    secao "placas de video (/sys/class/drm)"
+    for c in /sys/class/drm/card*; do
+        [ -e "$c/device" ] || continue
+        echo "$(basename "$c"): driver=$(basename "$(readlink -f "$c/device/driver")" 2>/dev/null) dispositivo=$(basename "$(readlink -f "$c/device")")"
+    done
+    ls -l /dev/dri /dev/fb* 2>&1
+    secao "formato da tela (framebuffer do firmware)"
+    for f in /sys/class/graphics/fb*; do
+        [ -d "$f" ] || continue
+        echo "$(basename "$f"): nome=$(cat "$f/name" 2>/dev/null) bpp=$(cat "$f/bits_per_pixel" 2>/dev/null) stride=$(cat "$f/stride" 2>/dev/null) tamanho=$(cat "$f/virtual_size" 2>/dev/null)"
+    done
+    mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+    for d in /sys/kernel/debug/dri/*/; do
+        [ -r "$d/state" ] || continue
+        echo "--- $d"; head -n 60 "$d/state"; head -n 30 "$d/framebuffer" 2>/dev/null
+    done
+    dmesg | grep -iE "simple-framebuffer|simpledrm|efifb|framebuffer|fb0" | head -20
+    cmd lspci -nnk
+    cmd loginctl list-sessions --no-pager
+    cmd loginctl seat-status seat0 --no-pager
+    secao "registro da sessão (cage e aplicativo)"
+    tail -n 400 /run/ig5236/sessao.log 2>/dev/null || echo "(sem registro da sessão)"
+    LIMITE=3000 cmd journalctl -b --no-pager -o short-monotonic -p warning
+    LIMITE=4000 cmd journalctl -b --no-pager -o short-monotonic
+    LIMITE=2000 cmd dmesg -T
+} > "$TMP" 2>&1
+
+SALVOU=""
+for pasta in /mnt/ig5236-relatorios/diagnostico /mnt/ig5236-dados/diagnostico; do
+    if mountpoint -q "$(dirname "$pasta")"; then
+        mkdir -p "$pasta" && cp "$TMP" "$pasta/diagnostico-$QUANDO-$MOTIVO.txt" && SALVOU="$SALVOU $pasta"
+    fi
+done
+# sempre fica uma copia na memoria (some ao desligar), para ver pela linha de comando
+cp "$TMP" /run/ig5236/diagnostico-ultimo.txt 2>/dev/null
+rm -f "$TMP"
+sync
+echo "${SALVOU:-(sem partição do pendrive: só em /run/ig5236/diagnostico-ultimo.txt)}"

@@ -18,3 +18,6 @@ __pycache__/
 
 # Pacotes gerados (o com firmware e so para uso proprio: nao publique)
 dist/
+
+# Relatorios desta maquina (tem numeros de serie): nao publique
+relatorios/

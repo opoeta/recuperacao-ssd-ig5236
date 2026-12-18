@@ -413,6 +413,8 @@ def main(argv=None):
     a.add_argument("--uid", type=int, default=uid_padrao(), help="usuario que pode conectar")
     a.add_argument("--pasta", help="pasta do socket (padrao: /run/ig5236, ou /run/user/UID/ig5236 na simulacao)")
     a.add_argument("--logs", help="pasta dos registros (padrao: /var/log/ig5236 como root; a da pessoa na simulacao)")
+    a.add_argument("--modelo", help="(run) modelo a gravar no CONF, no lugar do nome de fabrica")
+    a.add_argument("--serie", help="(run) numero de serie a gravar no CONF (junto com --modelo)")
     a.add_argument("--espera-fim", type=float, default=600, help="segundos esperando 'tchau' depois do fim")
     a = a.parse_args(argv)
 
@@ -427,6 +429,14 @@ def main(argv=None):
     if not simular and os.geteuid() != 0:
         print("rode como root (ou use --simular)", file=sys.stderr)
         return 1
+    nome = None
+    if a.modelo is not None or a.serie is not None:
+        import oem
+        if a.modo != "run" or not oem.nome_valido(a.modelo, a.serie):
+            print("--modelo e --serie vao juntos, so no modo run, com texto ASCII visivel "
+                  "(modelo ate 40 caracteres, serie ate 20)", file=sys.stderr)
+            return 1
+        nome = (a.modelo, a.serie)
     pasta = a.pasta or (f"/run/user/{os.getuid()}/ig5236" if simular else "/run/ig5236")
 
     if simular:
@@ -441,7 +451,7 @@ def main(argv=None):
     registro = Registro(log)
     ui = UiSocket(registro, a.escala if a.simular else 1.0)
     info = {"pid": os.getpid(), "modo": a.modo, "simulacao": a.simular, "escala": a.escala, "log": nome_log,
-            "dev": a.dev}
+            "dev": a.dev, "nome": [a.modelo, a.serie] if nome else None}
     servidor = Servidor(pasta, a.uid, registro, ui, info)
     try:
         servidor.iniciar()
@@ -465,7 +475,7 @@ def main(argv=None):
         else:
             abrir, relogio = g.abrir_dispositivo, contextlib.nullcontext()
         with relogio:
-            codigo = g.Fluxo(ui, abrir).executar(a.modo)
+            codigo = g.Fluxo(ui, abrir, nome=nome).executar(a.modo)
     except SystemExit as e:  # guided_flash recusa o pacote no import
         codigo = e.code if isinstance(e.code, int) else 2
     except Exception:  # so chega aqui antes do ponto sem volta (depois dele, o Fluxo segura)

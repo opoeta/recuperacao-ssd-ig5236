@@ -142,6 +142,7 @@ class SimBackend:
         self.subindo, self._pronto_em, self._reinicio_em = None, None, None
         self.travado, self._cid_errado, self._recovery = False, False, False
         self._fw, self._conf = bytearray(), None
+        self.conf_enviado = None  # ultima pagina CONF aceita (para os testes; nao some no reinicio)
         self._cc, self._aqa, self._asq, self._acq, self._rdy_em = 0, 0, 0, 0, None
         self._geracao, self._fila, self._ocupado = 0, collections.deque(), False
         self._ultima = 0.0
@@ -418,6 +419,9 @@ class SimBackend:
             fab = {"nand_micron": 0x2C, "mpinfo_vazio": None}.get(self.cenario, 0x9B)
             if nome == "mpinfo" and fab is not None:
                 d[0x254:0x25A] = bytes([fab, 0xC5, 0x29, 0x49, 0x20, 0])
+                d[:4] = b"INMW"  # cabecalho com o nome de fabrica, como no SSD real
+                d[0x1C:0x1C + 16] = b"SIMU0000NOME0001"
+                d[0x30:0x30 + 16] = b"SSD Simulado 2TB"
             elif nome == "GetFWconfig" and self._conf:
                 d[:] = self._conf
             self.mem[off:off + 4096] = d
@@ -429,7 +433,7 @@ class SimBackend:
             page = bytes(self.mem[off:off + 4096])
             if page[:4] != b"CONF" or dw[14] != (~zlib.crc32(page)) & 0xFFFFFFFF:
                 return ST_CAMPO_INVALIDO
-            self._conf = page
+            self._conf = self.conf_enviado = page
             return 0
         return 0  # DDR, BrandNew, RemoveCheck, SmartClean: so o tempo
 

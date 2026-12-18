@@ -537,7 +537,12 @@ class AcoesRoot(unittest.TestCase):
             (dict(acao="dependencias", multiverse=True), ("dependencias", (True,))),
             (dict(acao="preparar", dev=self.DEV, aceitar_id=True), ("preparar", (self.DEV, True))),
             (dict(acao="desfazer", dev=self.DEV), ("desfazer", (self.DEV,))),
-            (dict(acao="executor", dev=self.DEV, modo="check", uid=1000), ("executor", ("check", self.DEV, 1000))),
+            (dict(acao="executor", dev=self.DEV, modo="check", uid=1000),
+             ("executor", ("check", self.DEV, 1000, None, None))),
+            (dict(acao="executor", dev=self.DEV, modo="run", uid=1000, nome=("Netac NV7000", "SN-1")),
+             ("executor", ("run", self.DEV, 1000, "Netac NV7000", "SN-1"))),
+            (dict(acao="nome", dev=self.DEV), ("nome", (self.DEV, False, None, None))),
+            (dict(acao="nome", dev=self.DEV, nome=("Meu SSD", "X1")), ("nome", (self.DEV, False, "Meu SSD", "X1"))),
             (dict(acao="smart", dev=self.DEV), ("smart", (self.DEV,))),
             (dict(acao="apst"), ("apst", ())),
             (dict(acao="f3", dev=self.DEV, modo="completo", confirmar="nvme1n1", uid=1000),
@@ -1439,3 +1444,217 @@ class PontaAPonta(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NomeDoSsd(unittest.TestCase):
+    ORIGINAL = ("Netac NV7000", "23073WJE40000001")
+
+    def disco(self, **k):
+        d = {"dev": "0000:77:00.0", "disco": "nvme1n1", "modelo": "INNOGRIT", "serial": "SSD-DRAM-120216-F",
+             "firmware": "3.S.J.11", "montado": False}
+        d.update(k)
+        return d
+
+    def test_situacoes(self):
+        s = J.situacao_nome(self.disco(), {})
+        self.assertTrue(s["pode"])
+        self.assertIn("genérico", s["texto"])
+        self.assertFalse(J.situacao_nome(self.disco(montado=True), {})["pode"])
+        self.assertFalse(J.situacao_nome(self.disco(firmware="3.F.F.R2"), {})["pode"])
+        self.assertFalse(J.situacao_nome(None, {})["pode"])
+        feito = J.situacao_nome(self.disco(), {"nome": True, "nome_gravado": ["Meu SSD", "X1"]})
+        self.assertTrue(feito["pode"])  # da para trocar de novo
+        self.assertTrue(feito["pode_voltar"])
+        self.assertIn("Meu SSD", feito["texto"])
+
+    def test_comando(self):
+        c = J.comando_root("nome", dev="0000:77:00.0", instalado=True, helper="/h")
+        self.assertEqual(c[1:], ["/h", "nome", "--dev", "0000:77:00.0"])
+        c = J.comando_root("nome", dev="0000:77:00.0", voltar=True, instalado=True, helper="/h")
+        self.assertEqual(c[-1], "--voltar")
+        with self.assertRaises(ValueError):
+            J.comando_root("smart", dev="0000:77:00.0", voltar=True)
+        with self.assertRaises(ValueError):
+            J.comando_root("nome", dev="x")
+
+
+class NomeDigitado(unittest.TestCase):
+    def test_validacao(self):
+        self.assertEqual(J.nome_digitado(" Netac NV7000 ", "SN1 "), ("Netac NV7000", "SN1"))
+        self.assertIsNone(J.nome_digitado("Netác", "SN1"))
+        self.assertIsNone(J.nome_digitado("x" * 41, "SN1"))
+        self.assertIsNone(J.nome_digitado("ok", ""))
+        self.assertEqual(J.erro_do_nome("ok", "SN1"), "")
+        self.assertIn("máximo é 20", J.erro_do_nome("ok", "x" * 21))
+        self.assertIn("acento", J.erro_do_nome("Netác", "SN1"))
+        self.assertIn("Preencha", J.erro_do_nome("", "SN1"))
+
+    def test_comando_com_nome(self):
+        c = J.comando_root("executor", modo="run", dev="0000:77:00.0", uid=1000, nome=("Netac NV7000", "SN1"),
+                           instalado=True, helper="/h")
+        self.assertEqual(c[-4:], ["--modelo", "Netac NV7000", "--serie", "SN1"])
+        for k in (dict(acao="executor", modo="check", uid=1000), dict(acao="smart")):
+            with self.assertRaises(ValueError):
+                J.comando_root(dev="0000:77:00.0", nome=("a", "b"), **k)
+        with self.assertRaises(ValueError):
+            J.comando_root("nome", dev="0000:77:00.0", nome=("Netác", "b"))
+        with self.assertRaises(ValueError):
+            J.comando_root("nome", dev="0000:77:00.0", nome=("a", "b"), voltar=True)
+
+
+class NomesConhecidos(unittest.TestCase):
+    def test_lista_valida_e_sugestao(self):
+        import nomes_conhecidos as N
+        import oem
+        for e in N.NOMES:
+            self.assertTrue(oem.texto_valido(e["modelo"], oem.MODELO_LEN), e)
+            self.assertIn(e["confianca"], ("confirmado", "provavel"))
+            self.assertTrue(e["fontes"])
+            if e.get("exemplo_serie"):
+                self.assertLessEqual(len(e["exemplo_serie"]), oem.SN_LEN)
+        e = N.sugestao("Netac NV7000", 2000398934016)
+        self.assertEqual(e["modelo"], "Netac NVMe SSD 2TB")
+        self.assertIsNone(N.sugestao("Marca Desconhecida", 2000398934016))
+        self.assertIsNone(N.sugestao("Netac NV7000", 500107862016))  # outra capacidade
+        dois = [dict(N.NOMES[0]), dict(N.NOMES[0], capacidade_gb=1000, modelo="Netac NVMe SSD 1TB")]
+        self.assertIsNone(N.sugestao("Netac NV7000", None, dois))  # empate: nao escolhe
+        self.assertEqual(N.sugestao("Netac NV7000", 1000204886016, dois)["modelo"], "Netac NVMe SSD 1TB")
+
+
+class SsdsDesteComputador(unittest.TestCase):
+    def test_le_modelos_e_ignora_o_generico(self):
+        import nomes_conhecidos as N
+        raiz = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raiz, True)
+
+        def ctrl(nome, modelo, fw, setores):
+            d = os.path.join(raiz, "class", "nvme", nome)
+            os.makedirs(os.path.join(d, nome + "n1"))
+            for arq, v in (("model", modelo + "   \n"), ("firmware_rev", fw), ("serial", "NAO-COPIAR"),
+                           (os.path.join(nome + "n1", "size"), str(setores))):
+                with open(os.path.join(d, arq), "w") as f:
+                    f.write(v)
+        ctrl("nvme0", "Netac NVMe SSD 2TB", "3.S.J.11", 3907029168)
+        ctrl("nvme1", "INNOGRIT", "3.S.J.11", 3907029168)
+        achados = N.ssds_deste_computador(raiz)
+        self.assertEqual([e["modelo"] for e in achados], ["Netac NVMe SSD 2TB"])
+        self.assertEqual(achados[0]["capacidade_gb"], 2000)
+        self.assertNotIn("NAO-COPIAR", str(achados))
+        self.assertIn("Neste computador", N.rotulo(achados[0]))
+        self.assertEqual(N.ssds_deste_computador(os.path.join(raiz, "nada")), [])
+
+
+class Jumper(unittest.TestCase):
+    """Quando o aplicativo orienta o jumper do ROM mode (o caso do SSD com firmware travado)."""
+    DEV = "0000:77:00.0"
+
+    def setUp(self):
+        self.pasta = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.pasta)
+        self.e = J.Estado(os.path.join(self.pasta, "estado.json"))
+
+    def dev(self, **kw):
+        d = {"endereco": self.DEV, "id": "1dbe:5236", "rom_mode": False, "travado": False}
+        d.update(kw)
+        return d
+
+    def gatilho(self, devs):
+        g = J.gatilho_jumper(devs, self.e)
+        return g and g["id"]
+
+    def test_nada_sem_motivo(self):
+        self.assertIsNone(self.gatilho([self.dev(rom_mode=True, id=J.ID_ROM)]))
+        self.assertIsNone(self.gatilho([self.dev()]))
+
+    def test_ciclo_completo_do_jumper(self):
+        self.assertEqual(self.gatilho([self.dev(travado=True)]), "travado")
+        self.e.viu_travado(self.DEV)
+        rom = [self.dev(rom_mode=True, id=J.ID_ROM)]
+        self.assertEqual(self.gatilho(rom), "com_jumper")
+        self.e.gravacao_terminou(self.DEV)
+        self.assertEqual(self.gatilho(rom), "tirar")        # antes do corte: tirar o jumper
+        self.e.marca_pos("cortou")
+        self.assertEqual(self.gatilho(rom), "voltou_rom")   # voltou em ROM: jumper esquecido
+        self.assertFalse(J.jumper_resolvido(rom, self.e))
+        ok = [self.dev(id="1dbe:5236")]
+        self.assertIsNone(self.gatilho(ok))
+        self.assertTrue(J.jumper_resolvido(ok, self.e))
+        self.e.esquece_jumper()
+        self.assertIsNone(self.e["jumper"])
+
+    def test_travado_tem_prioridade(self):
+        self.e.gravacao_terminou(self.DEV)
+        self.e.marca_pos("cortou")
+        self.assertEqual(self.gatilho([self.dev(travado=True)]), "travado")
+
+    def test_sem_jumper_nao_manda_tirar(self):
+        self.e.gravacao_terminou(self.DEV)
+        self.assertIsNone(self.gatilho([self.dev(rom_mode=True, id=J.ID_ROM)]))
+        self.e.marca_pos("cortou")
+        g = J.gatilho_jumper([self.dev(rom_mode=True, id=J.ID_ROM)], self.e)
+        self.assertEqual(g["id"], "voltou_rom")
+        self.assertIn("corte de energia", g["texto"])
+
+    def test_sumiu_so_antes_da_gravacao(self):
+        self.assertEqual(self.gatilho([]), "sumiu")
+        self.e.gravacao_terminou(self.DEV)
+        self.assertIsNone(self.gatilho([]))
+
+    def test_estado_guarda_o_jumper(self):
+        self.assertTrue(self.e.viu_travado(self.DEV))
+        quando = self.e["jumper"]["quando"]
+        self.e.viu_travado(self.DEV)  # de novo: nao regrava
+        self.assertEqual(self.e["jumper"]["quando"], quando)
+        e2 = J.Estado.carregar(self.e.caminho)
+        self.assertEqual(e2["jumper"]["dev"], self.DEV)
+        with open(self.e.caminho, "w") as f:
+            json.dump({"jumper": "lixo"}, f)
+        self.assertIsNone(J.Estado.carregar(self.e.caminho)["jumper"])
+
+    def test_textos_e_ilustracao(self):
+        self.assertEqual(len(J.JUMPER_PASSOS), 5)
+        self.assertIn("TIRE o jumper", J.JUMPER_PASSOS[-1])
+        self.assertIn("GND", J.JUMPER_RISCO)
+        self.assertIn("jumper.svg", J.ILUSTRACAO)
+        self.assertTrue(os.path.isfile(os.path.join(J.ILUSTRACOES, "jumper.svg")))
+
+    def test_mensagens_de_travado_apontam_o_jumper(self):
+        import diagnostico as D
+        self.assertIn("jumper", D.TRAVADO)
+        self.assertIn("jumper", J.DESFECHOS["check_travado"][1])
+
+
+class TutorialGuiado(unittest.TestCase):
+    def test_passos_coerentes(self):
+        ids = [p["id"] for p in J.TUTORIAL_PASSOS]
+        self.assertEqual(len(ids), len(set(ids)))
+        itens = [i for p in J.TUTORIAL_PASSOS for i, _ in p.get("itens", ())]
+        self.assertEqual(len(itens), len(set(itens)))
+        for p in J.TUTORIAL_PASSOS:
+            for _, destino in p.get("escolhas", ()):
+                self.assertIsNotNone(J.passo_tutorial(destino), destino)
+            if p.get("ramo") and p.get("segue"):
+                self.assertIsNotNone(J.passo_tutorial(p["segue"]))
+            if p.get("figura"):
+                self.assertIn(p["figura"], J.ILUSTRACAO)
+            if p.get("ir"):
+                self.assertIn(p["ir"][0], ("inicio", "diagnostico", "preparacao", "recuperacao", "pos", "registros"))
+
+    def test_navegacao(self):
+        seq = J.TUTORIAL_SEQUENCIA
+        self.assertEqual(J.tutorial_vizinhos(seq[0]), (None, seq[1]))
+        self.assertEqual(J.tutorial_vizinhos(seq[-1]), (seq[-2], None))
+        self.assertEqual(J.tutorial_vizinhos("travado"), ("diagnostico", "jumper"))
+        self.assertEqual(J.tutorial_vizinhos("jumper"), ("diagnostico", "preparar"))
+        self.assertEqual(J.tutorial_vizinhos("saudavel"), ("diagnostico", None))
+        self.assertIn("corte", seq)
+        self.assertTrue(any("TIRE o jumper" in t for _, t in J.passo_tutorial("jumper")["itens"]))
+
+    def test_caso_detectado_e_progresso(self):
+        self.assertEqual(J.tutorial_caso([]), "sumiu")
+        self.assertEqual(J.tutorial_caso([{"travado": True}]), "travado")
+        self.assertEqual(J.tutorial_caso([{"rom_mode": True}]), "rom")
+        self.assertEqual(J.tutorial_caso([{"rom_mode": False}]), "saudavel")
+        feitos, total = J.tutorial_progresso(["a1", "j1", "xx"])
+        self.assertEqual(feitos, 1)  # j1 e de um caso especial: nao conta
+        self.assertGreater(total, 10)

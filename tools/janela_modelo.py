@@ -22,6 +22,7 @@ ABORTAR = "ABORTAR"
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
 sys.path.insert(0, TOOLS) if TOOLS not in sys.path else None
+import oem
 try:  # onde fica cada coisa, do repositorio ou instalado pelo pacote (tools/caminhos.py)
     import caminhos
     INSTALADO = bool(caminhos.INSTALADO)
@@ -806,7 +807,7 @@ def erro_de_lancamento(proc, erros):
 # mostra a janela de senha do sistema. Sempre sem shell e so com as acoes e opcoes abaixo.
 PKEXEC = "pkexec"
 PYTHON_ROOT = "/usr/bin/python3"
-ACOES_ROOT = ("iommufd", "preparar", "desfazer", "executor", "estado", "dependencias", "smart", "apst", "f3")
+ACOES_ROOT = ("iommufd", "preparar", "desfazer", "executor", "estado", "dependencias", "smart", "apst", "f3", "nome")
 ACOES_USUARIO = ("baixar-upstream", "baixar-firmware", "importar-firmware", "verificar-firmware", "relatorio-pos")
 MODOS_F3 = ("rapido", "completo")
 ID_ROM = "1dbe:5636"
@@ -834,7 +835,7 @@ def dev_valido(dev):
 
 
 def comando_root(acao, dev=None, modo=None, uid=None, aceitar_id=False, multiverse=False, confirmar=None,
-                 pkexec=PKEXEC, instalado=None, helper=None):
+                 pkexec=PKEXEC, instalado=None, helper=None, voltar=False, nome=None):
     """Linha de comando (lista, sem shell) de uma acao com root, pelo pkexec. Instalado pelo
     pacote, o alvo e o programa unico da politica polkit (caminhos.ROOT_HELPER, sem python na
     linha); do repositorio, /usr/bin/python3 -B -I tools/acoes_root.py. "estado" nao precisa de
@@ -849,6 +850,13 @@ def comando_root(acao, dev=None, modo=None, uid=None, aceitar_id=False, multiver
         raise ValueError("o nome do disco só entra no teste do disco")
     if aceitar_id and acao != "preparar":
         raise ValueError("aceitar o ID só existe ao ligar o SSD ao VFIO")
+    if nome is not None:
+        if not (acao == "nome" or (acao == "executor" and modo == "run")) or voltar:
+            raise ValueError("o nome escolhido só vai na recuperação ou na troca de nome")
+        if not (isinstance(nome, (tuple, list)) and len(nome) == 2 and oem.nome_valido(*nome)):
+            raise ValueError("nome inválido: sem acentos, modelo até 40 caracteres e série até 20")
+    if voltar and acao != "nome":
+        raise ValueError("voltar ao nome anterior só existe na troca de nome")
     if multiverse and acao != "dependencias":
         raise ValueError("o multiverse só existe na instalação dos programas")
     if acao == "estado":
@@ -866,6 +874,8 @@ def comando_root(acao, dev=None, modo=None, uid=None, aceitar_id=False, multiver
         if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
             raise ValueError("a janela roda sem root: o uid de quem conecta não pode ser 0")
         base += ["--modo", modo, "--dev", dev, "--uid", str(uid)]
+        if nome is not None:
+            base += ["--modelo", nome[0], "--serie", nome[1]]
     elif acao == "f3":
         if modo not in MODOS_F3:
             raise ValueError(f"modo do teste inválido: {modo!r}")
@@ -879,6 +889,10 @@ def comando_root(acao, dev=None, modo=None, uid=None, aceitar_id=False, multiver
         base += ["--dev", dev]
         if aceitar_id:
             base.append("--aceitar-id")
+        if voltar:
+            base.append("--voltar")
+        if nome is not None:
+            base += ["--modelo", nome[0], "--serie", nome[1]]
     return [pkexec] + base
 
 
@@ -1061,8 +1075,8 @@ def situacao_dispositivo(d):
         return s
     s["aceitar_id"] = d.get("id") != ID_ROM
     if d.get("travado"):
-        s["estado"] = ("Firmware travado: o SSD não ficou pronto ao ligar e não está em ROM mode. Este aplicativo "
-                       "não consegue recuperá-lo assim. Corte a energia e verifique de novo.")
+        s["estado"] = ("Firmware travado: o SSD não ficou pronto ao ligar e não está em ROM mode. Corte a energia e "
+                       "verifique de novo; se continuar assim, use o jumper do ROM mode (veja Como fazer o jumper).")
         return s  # sem "Preparar": nao ha o que preparar
     if d.get("driver") == "vfio-pci":
         s["acoes"] = ("desfazer",)
@@ -1165,7 +1179,7 @@ class RegraRun:
             if self.visto[1] == "travado":
                 return ("Este SSD não ficou pronto: o firmware dele trava ao iniciar e ele não está em ROM mode. "
                         "Nada foi gravado. Corte a energia (tire da tomada por 30 s) e verifique de novo; se "
-                        "continuar assim, este aplicativo não consegue recuperá-lo.")
+                        "continuar assim, force o ROM mode com o jumper (veja Como fazer o jumper).")
             if self.visto[1] == "saudavel":
                 return ("Este SSD NÃO está em ROM mode: ele parece saudável e não há o que recuperar. "
                         "Nada foi gravado. Se for o disco errado, escolha outro.")
@@ -1191,6 +1205,8 @@ ILUSTRACAO = {
     "etapas.svg": "Caminho da recuperação: loader, programmer, conferência da memória e gravação final.",
     "nao-feche.svg": "Durante a gravação: fique por perto, não suspenda e não desligue o computador.",
     "corte-energia.svg": "No fim: desligue o computador, desligue a chave da fonte e espere 30 segundos.",
+    "jumper.svg": "Esquema do jumper do ROM mode: com o computador fora da tomada, um fio liga dois pontos de teste "
+                  "da placa do SSD; no fim, o jumper é tirado antes do corte de energia.",
 }
 
 # O que dizer em cada etapa, em linguagem simples: nome -> (titulo curto, explicacao)
@@ -1223,8 +1239,8 @@ DESFECHOS = {
     "check_travado": ("O SSD não ficou pronto (firmware travado)",
                       "Nada foi gravado. Ele não está em ROM mode, e este aplicativo só recupera a partir desse modo. "
                       "Corte a energia (desligue, tire da tomada por 30 segundos e ligue) e verifique de novo. "
-                      "Se continuar assim, o SSD precisa ser forçado ao ROM mode no hardware, o que este "
-                      "aplicativo não faz."),
+                      "Se continuar assim, force o ROM mode com o jumper na placa do SSD: o botão Como fazer o "
+                      "jumper mostra o passo a passo."),
 }
 
 
@@ -1415,6 +1431,8 @@ class Estado:
         "ultimo_check": None,      # {"dev", "quando", "estado"} do ultimo check bem-sucedido (so informa)
         "gravacao_fim": None,      # {"dev", "quando"}: a gravacao chegou ao "FIM. AGORA"
         "pos": {},                 # passos da Pos-recuperacao: {"cortou": bool, "relatorio": bool, ...}
+        "jumper": None,            # {"dev", "quando"}: o SSD foi visto com o firmware travado (caso do jumper)
+        "tutorial": [],            # itens do tutorial guiado ja marcados
     }
 
     def __init__(self, caminho=None):
@@ -1437,11 +1455,13 @@ class Estado:
             e.problema = "o arquivo não tem o formato esperado"
             return e
         tipos = {"boas_vindas": bool, "passos": list, "dispositivo": (str, type(None)),
-                 "ultimo_check": (dict, type(None)), "gravacao_fim": (dict, type(None)), "pos": dict}
+                 "ultimo_check": (dict, type(None)), "gravacao_fim": (dict, type(None)), "pos": dict,
+                 "jumper": (dict, type(None)), "tutorial": list}
         for chave, tipo in tipos.items():
             if chave in bruto and isinstance(bruto[chave], tipo):
                 e.d[chave] = bruto[chave]
         e.d["passos"] = [p for p in e.d["passos"] if isinstance(p, str)]
+        e.d["tutorial"] = [p for p in e.d["tutorial"] if isinstance(p, str)]
         if e.d["dispositivo"] is not None and not dev_valido(e.d["dispositivo"]):
             e.d["dispositivo"] = None
         return e
@@ -1485,6 +1505,200 @@ class Estado:
         """Esquece a gravacao terminada (a pessoa vai recuperar de novo, ou terminou o pos)."""
         return self.salvar(gravacao_fim=None, pos={})
 
+    def viu_travado(self, dev):
+        """O SSD apareceu com o firmware travado: os avisos do jumper passam a valer para ele."""
+        atual = self.d["jumper"]
+        if isinstance(atual, dict) and atual.get("dev") == dev:
+            return True
+        return self.salvar(jumper={"dev": dev, "quando": time.time()})
+
+    def esquece_jumper(self):
+        return self.salvar(jumper=None) if self.d["jumper"] is not None else True
+
+
+# ---------------------------------------------------------------- jumper do ROM mode
+
+JUMPER_PASSOS = (
+    "Desligue o computador e tire da tomada.",
+    "Na placa do SSD, ligue os dois pontos de teste com um fio fino: segundo relatos, o ponto do ROM "
+    "(GPIO11) ao 1V8. Os nomes variam entre placas: confira na sua. Nunca ligue o 1V8 ao GND.",
+    "Encaixe o SSD, ligue o computador e clique em Verificar no Diagnóstico: ele deve aparecer em ROM mode "
+    "(MN-5236, cerca de 2 GB).",
+    "Recupere sem mexer no jumper com o computador ligado.",
+    "No fim: desligue, tire da tomada e TIRE o jumper antes do corte de energia. Com o jumper ligado, o SSD "
+    "volta em ROM mode.",
+)
+
+JUMPER_RISCO = ("Os pontos não têm documentação oficial, e um fio no lugar errado (por exemplo 1V8 com GND) pode "
+                "queimar o SSD. Se não tiver certeza, peça ajuda a um técnico de eletrônica.")
+
+
+def gatilho_jumper(devs, estado):
+    """Quando orientar o jumper do ROM mode, a partir do ultimo diagnostico e do estado salvo.
+
+    Devolve None ou {"id", "nivel" (info|aviso|erro), "titulo", "texto"}. Casos, em ordem:
+      travado      um SSD esta com o firmware travado: o jumper e o caminho (depois do corte de energia)
+      voltou_rom   depois da gravacao e do corte de energia, o SSD voltou em ROM mode: jumper esquecido?
+      tirar        a gravacao terminou e ainda falta o corte de energia, num SSD que estava travado
+      com_jumper   SSD em ROM mode que antes estava travado: o jumper esta ligado; deixe ate o fim
+      sumiu        nenhum SSD InnoGrit (so informa: o jumper e o ultimo recurso)"""
+    devs = [d for d in (devs or []) if isinstance(d, dict)]
+    jumper = estado["jumper"] if isinstance(estado["jumper"], dict) else None
+    fim = estado["gravacao_fim"] if isinstance(estado["gravacao_fim"], dict) else None
+    cortou = bool(estado["pos"].get("cortou"))
+    rom = [d for d in devs if d.get("rom_mode")]
+    if any(d.get("travado") for d in devs):
+        return {"id": "travado", "nivel": "erro", "titulo": "Firmware travado: o caminho é o jumper do ROM mode",
+                "texto": "Primeiro corte a energia (desligue, tire da tomada por 30 segundos, ligue) e verifique de "
+                         "novo. Se continuar travado, force o ROM mode com o jumper na placa do SSD."}
+    if fim and cortou and rom:
+        return {"id": "voltou_rom", "nivel": "erro", "titulo": "O SSD voltou em ROM mode depois da gravação",
+                "texto": "O jumper ainda está ligado? Desligue, tire da tomada, TIRE o jumper, espere 30 segundos "
+                         "e ligue de novo." + ("" if jumper else " Se não usou jumper, repita o corte de energia "
+                                               "com calma (chave da fonte desligada por um minuto).")}
+    if fim and not cortou and jumper:
+        return {"id": "tirar", "nivel": "aviso", "titulo": "Antes do corte de energia: TIRE o jumper",
+                "texto": "Desligue o computador, tire da tomada e tire o jumper do SSD. Só então espere 30 "
+                         "segundos e ligue. Com o jumper ligado, o SSD volta em ROM mode."}
+    if jumper and rom and not fim:
+        return {"id": "com_jumper", "nivel": "info", "titulo": "ROM mode com o jumper: pode recuperar",
+                "texto": "O SSD estava travado e agora está em ROM mode. Não mexa no jumper com o computador "
+                         "ligado. Recupere; no fim, desligue e tire o jumper antes do corte de energia."}
+    if not devs and not fim:
+        return {"id": "sumiu", "nivel": "info", "titulo": "Se o SSD não aparece de jeito nenhum",
+                "texto": "Confira o slot M.2 (adaptador USB não serve) e faça um corte de energia. Se mesmo assim "
+                         "ele não aparecer, o jumper do ROM mode é o último recurso."}
+    return None
+
+
+# ---------------------------------------------------------------- tutorial guiado (pagina do app)
+# Cada passo: id, titulo, texto, figura (ilustracao ou None), itens [(id, texto)] para marcar,
+# ir (pagina do app, rotulo do botao) ou None, escolhas [(rotulo, id do passo)] e ramo (caso
+# especial, fora da sequencia: o "Proximo" dele leva a 'segue').
+TUTORIAL_PASSOS = (
+    {"id": "antes", "titulo": "Antes de começar", "figura": "ssd-slot.svg",
+     "texto": "Este tutorial é para SSDs com controlador InnoGrit IG5236 (por exemplo o Netac NV7000) que pararam de "
+              "funcionar depois de uma atualização de firmware ou de um defeito: aparecem com uns 2 GB e o nome "
+              "MN-5236, ou nem ficam prontos ao ligar. A recuperação APAGA tudo: os dados antigos não voltam. Se o "
+              "SSD ainda está na garantia, use a garantia primeiro.",
+     "itens": (("a1", "O SSD está num slot M.2 da placa-mãe (adaptador USB não serve)."),
+               ("a2", "O computador está numa tomada confiável e não vai ser suspenso durante a gravação."),
+               ("a3", "Aceito que o SSD pode não voltar e que os dados antigos dele não serão recuperados."))},
+    {"id": "preparar_app", "titulo": "Programas e firmware", "figura": None,
+     "texto": "Na página Preparação, o aplicativo instala o que falta (com a sua senha) e confere o pacote de firmware. "
+              "Se o firmware já vem no aplicativo, esse passo aparece como incluído.",
+     "itens": (("i1", "Os programas necessários estão instalados."),
+               ("i2", "O firmware aparece como conferido.")),
+     "ir": ("preparacao", "Abrir a Preparação")},
+    {"id": "diagnostico", "titulo": "Como o SSD aparece?", "figura": "rom-mode.svg",
+     "texto": "Com o computador desligado, encaixe o SSD, ligue e abra o Diagnóstico. Depois escolha abaixo o caso que "
+              "o Diagnóstico mostrou. O caso que o aplicativo detectou agora fica destacado.",
+     "ir": ("diagnostico", "Abrir o Diagnóstico"),
+     "escolhas": (("Em ROM mode (MN-5236, 2 GB)", "preparar"), ("Firmware travado", "travado"),
+                  ("Não aparece", "sumiu"), ("Já funciona (capacidade inteira)", "saudavel"))},
+    {"id": "travado", "titulo": "Firmware travado", "figura": "corte-energia.svg", "ramo": True, "segue": "jumper",
+     "texto": "O firmware gravado no SSD começa a rodar e trava antes de ficar pronto: o Linux espera uns 80 segundos "
+              "no boot e desiste. Nesse estado nenhum programa conversa com ele. Primeiro tente o corte de energia; "
+              "se continuar travado, o caminho é o jumper do ROM mode.",
+     "itens": (("t1", "Desliguei, tirei da tomada, esperei 30 segundos e liguei de novo."),
+               ("t2", "Verifiquei de novo no Diagnóstico e continua travado.")),
+     "ir": ("diagnostico", "Verificar de novo")},
+    {"id": "sumiu", "titulo": "O SSD não aparece", "figura": "ssd-slot.svg", "ramo": True, "segue": "jumper",
+     "texto": "Nenhum dispositivo InnoGrit foi encontrado. Confira o encaixe e o slot antes de qualquer outra coisa. "
+              "Se mesmo assim ele não aparecer, o jumper do ROM mode é o último recurso; se nem com ele aparecer, o "
+              "defeito provavelmente é de hardware.",
+     "itens": (("s1", "O SSD está bem encaixado e parafusado no slot M.2 da placa-mãe."),
+               ("s2", "O slot está ativo no BIOS/UEFI e testei outro slot, se houver."),
+               ("s3", "Fiz um corte de energia de 30 segundos e verifiquei de novo.")),
+     "ir": ("diagnostico", "Verificar de novo")},
+    {"id": "saudavel", "titulo": "Não há o que recuperar", "figura": None, "ramo": True, "segue": None,
+     "texto": "Se o SSD aparece com o nome da marca e a capacidade inteira, ele não está em ROM mode: não use este "
+              "aplicativo nele. A verificação recusa SSDs saudáveis e nada é gravado. Se o problema é outro "
+              "(lentidão, erros), faça backup e consulte a garantia."},
+    {"id": "jumper", "titulo": "O jumper do ROM mode", "figura": "jumper.svg", "ramo": True, "segue": "preparar",
+     "texto": "O controlador tem um modo de recuperação gravado no próprio chip. Com dois pontos de teste da placa "
+              "ligados entre si na hora de ligar, ele ignora o firmware quebrado e sobe em ROM mode. " + JUMPER_RISCO,
+     "itens": tuple((f"j{n}", p) for n, p in enumerate(JUMPER_PASSOS, 1)),
+     "ir": ("diagnostico", "Verificar no Diagnóstico")},
+    {"id": "preparar", "titulo": "Preparar o SSD", "figura": None,
+     "texto": "Na Preparação, ative o acesso direto ao SSD (iommufd) e clique em Preparar o SSD: ele sai do uso normal "
+              "e fica reservado para a recuperação. Não o deixe parado muito tempo depois disso.",
+     "itens": (("p1", "O acesso direto ao SSD está ativado."), ("p2", "Cliquei em Preparar o SSD.")),
+     "ir": ("preparacao", "Abrir a Preparação")},
+    {"id": "verificar", "titulo": "Verificar (só leitura)", "figura": None,
+     "texto": "Na Recuperação, escolha o SSD e clique em Verificar. A verificação só lê: liga o controlador e pergunta "
+              "quem ele é. Se disser “em ROM mode” ou “parado no programmer”, pode recuperar. Se disser “firmware "
+              "travado”, volte ao passo do jumper. Se disser que não está em ROM mode, não grave nada.",
+     "itens": (("v1", "A verificação disse que pode recuperar."),),
+     "ir": ("recuperacao", "Abrir a Recuperação")},
+    {"id": "gravar", "titulo": "Gravar", "figura": "etapas.svg",
+     "texto": "Clique em Recuperar, leia os avisos e confirme. São uns 4 minutos e duas confirmações digitadas: a "
+              "primeira grava o loader e o programmer (ainda não apaga nada); então o SSD informa o tipo de memória "
+              "(NAND) e o aplicativo PARA se ela não combinar com o pacote; a segunda apaga e grava o firmware "
+              "definitivo. Opcional: ligue “Gravar o modelo e o número de série” para o SSD voltar com o nome da marca.",
+     "itens": (("g1", "Fiquei perto do computador, sem suspender nem desligar."),
+               ("g2", "O aplicativo mostrou “Gravação concluída”.")),
+     "ir": ("recuperacao", "Abrir a Recuperação")},
+    {"id": "corte", "titulo": "Corte de energia", "figura": "corte-energia.svg",
+     "texto": "O firmware novo só vale depois de o computador ficar sem energia. Reiniciar não basta. Se você usou o "
+              "jumper, tire-o agora, com o computador fora da tomada: com ele ligado, o SSD volta em ROM mode.",
+     "itens": (("c1", "Cliquei em Concluir e desliguei o computador."),
+               ("c2", "Se usei o jumper: tirei o jumper."),
+               ("c3", "Deixei 30 segundos sem energia e liguei de novo.")),
+     "ir": ("pos", "Abrir a Pós-recuperação")},
+    {"id": "pos", "titulo": "Conferir e testar", "figura": None,
+     "texto": "Na Pós-recuperação: gere o relatório (deve dizer que o SSD voltou com a capacidade inteira), leia a saúde "
+              "(SMART), rode o teste rápido e, antes de confiar dados ao SSD, o teste completo. Se quiser, grave o "
+              "nome do modelo e desligue a economia de energia profunda (APST). Mesmo aprovado, mantenha cópia do que "
+              "for importante.",
+     "itens": (("q1", "O relatório diz que o SSD voltou."), ("q2", "Saúde (SMART) lida."),
+               ("q3", "Teste rápido aprovado (Data LOST: 0)."), ("q4", "Teste completo aprovado."),
+               ("q5", "Nome gravado (opcional) e APST desligado.")),
+     "ir": ("pos", "Abrir a Pós-recuperação")},
+)
+TUTORIAL_SEQUENCIA = tuple(p["id"] for p in TUTORIAL_PASSOS if not p.get("ramo"))
+
+
+def passo_tutorial(id_):
+    return next((p for p in TUTORIAL_PASSOS if p["id"] == id_), None)
+
+
+def tutorial_vizinhos(id_):
+    """(anterior, proximo) de um passo. Um caso especial volta ao Diagnostico e segue para 'segue'."""
+    p = passo_tutorial(id_)
+    if p is None:
+        return None, TUTORIAL_SEQUENCIA[0]
+    if p.get("ramo"):
+        return "diagnostico", p.get("segue")
+    i = TUTORIAL_SEQUENCIA.index(id_)
+    return (TUTORIAL_SEQUENCIA[i - 1] if i else None,
+            TUTORIAL_SEQUENCIA[i + 1] if i + 1 < len(TUTORIAL_SEQUENCIA) else None)
+
+
+def tutorial_caso(devs):
+    """Caso que o ultimo diagnostico mostra, para destacar no passo 'Como o SSD aparece?'."""
+    devs = [d for d in (devs or []) if isinstance(d, dict)]
+    if not devs:
+        return "sumiu"
+    if any(d.get("travado") for d in devs):
+        return "travado"
+    if any(d.get("rom_mode") for d in devs):
+        return "rom"
+    return "saudavel"
+
+
+def tutorial_progresso(marcados):
+    todos = [i for p in TUTORIAL_PASSOS if not p.get("ramo") for i, _ in p.get("itens", ())]
+    feitos = sum(1 for i in todos if i in set(marcados or ()))
+    return feitos, len(todos)
+
+
+def jumper_resolvido(devs, estado):
+    """Depois do corte de energia, o SSD apareceu fora do ROM mode e sem travar: o jumper ja foi tirado."""
+    devs = [d for d in (devs or []) if isinstance(d, dict)]
+    return (isinstance(estado["jumper"], dict) and bool(estado["pos"].get("cortou")) and bool(devs)
+            and not any(d.get("rom_mode") or d.get("travado") for d in devs))
+
 
 def pagina_inicial(estado):
     """Pagina em que o aplicativo abre (sem executor rodando; com um, a conexao leva ao
@@ -1519,6 +1733,46 @@ def proximo_pos(estado):
     if not pos.get("f3"):
         return "Próximo passo: testar o disco inteiro antes de guardar dados importantes nele."
     return "Tudo conferido. Mantenha backup do que for importante."
+
+
+def nome_digitado(modelo, serie):
+    """(modelo, serie) do que a pessoa digitou (sem espacos nas pontas), ou None se nao vale."""
+    if not isinstance(modelo, str) or not isinstance(serie, str):
+        return None
+    nome = (modelo.strip(), serie.strip())
+    return nome if oem.nome_valido(*nome) else None
+
+
+def erro_do_nome(modelo, serie):
+    """Frase curta dizendo o que falta no nome digitado ("" se esta bom)."""
+    m, s = (modelo or "").strip(), (serie or "").strip()
+    if not m or not s:
+        return "Preencha o modelo e o número de série."
+    if len(m) > oem.MODELO_LEN:
+        return f"O modelo tem {len(m)} caracteres; o máximo é {oem.MODELO_LEN}."
+    if len(s) > oem.SN_LEN:
+        return f"O número de série tem {len(s)} caracteres; o máximo é {oem.SN_LEN}."
+    if nome_digitado(m, s) is None:
+        return "Use só letras sem acento, números, espaços e símbolos comuns."
+    return ""
+
+
+def situacao_nome(disco, pos):
+    """O que a linha "Nome do SSD" mostra e permite: {"texto", "pode", "pode_voltar"}."""
+    if not disco:
+        return {"texto": "Disponível quando o SSD recuperado aparecer no Diagnóstico.", "pode": False,
+                "pode_voltar": False}
+    agora = f"Agora: {disco.get('modelo') or '?'} (série {disco.get('serial') or '?'})."
+    voltar = bool(pos.get("nome"))
+    if disco.get("firmware") and disco.get("firmware") != "3.S.J.11":
+        return {"texto": agora + " Só funciona no firmware 3.S.J.11.", "pode": False, "pode_voltar": False}
+    if pos.get("nome") and pos.get("nome_gravado"):
+        g = pos["nome_gravado"]
+        agora = (f"Nome gravado: {g[0]} (série {g[1]}). O sistema mostra o nome novo depois de desligar e ligar "
+                 "o computador.")
+    elif disco.get("modelo") == "INNOGRIT":
+        agora += " É o nome genérico do firmware: escolha o modelo do seu SSD."
+    return {"texto": agora, "pode": not disco.get("montado"), "pode_voltar": voltar}
 
 
 # ---------------------------------------------------------------- atalho no menu de aplicativos
@@ -1613,7 +1867,8 @@ def discos_recuperados(devs):
         disco = disco_do_dispositivo(d)
         tam = next((b.get("tamanho_bytes") for b in d.get("blocos") or [] if b.get("nome") == disco), None)
         saida.append({"dev": d["endereco"], "disco": disco, "tamanho_bytes": tam,
-                      "titulo": descreve_dispositivo(d)[0], "montado": bool(d.get("montado"))})
+                      "titulo": descreve_dispositivo(d)[0], "montado": bool(d.get("montado")),
+                      "modelo": d.get("modelo"), "serial": d.get("serial"), "firmware": d.get("firmware_rev")})
     return saida
 
 

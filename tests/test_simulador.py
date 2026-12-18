@@ -101,6 +101,12 @@ class Simulador(unittest.TestCase):
         for nome in ("ToRecovery", "DDR", "mpinfo", "BrandNew", "RemoveCheck", "SetFWconfig", "SmartClean"):
             self.assertIn(nome, self.nomes(sim))
         self.assertTrue(all(c["status"] in (0, None) for c in sim.recebidos), sim.recebidos)
+        # o nome de fabrica lido do mpinfo vai junto no CONF; o resto da pagina e a do rdisk
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import oem
+        # sem nome escolhido, vai o CONF do rdisk como veio (o texto do mpinfo nao e o nome de fabrica)
+        self.assertTrue(oem.vazios(sim.conf_enviado), log)
+        self.assertIn("CONF: sem nome escolhido", log)
 
     def test_programmer_parado(self):
         codigo, sim, ui, log = self.rodar("programmer")

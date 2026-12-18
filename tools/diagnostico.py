@@ -362,8 +362,8 @@ def _i_dispositivo(c):
     if d.get("travado"):
         return _item("dispositivo", "erro", TRAVADO + " (%s%s, sem driver: o sistema tentou usar o SSD e "
                      "ele não ficou pronto.)" % (_descreve(d), porta),
-                     "Corte a energia: desligue, tire da tomada por 30 s e ligue. Se continuar assim, o SSD só "
-                     "entra em ROM mode forçado pelo hardware, o que este aplicativo não faz.")
+                     "Corte a energia: desligue, tire da tomada por 30 s e ligue. Se continuar assim, force o ROM "
+                     "mode com o jumper na placa do SSD (botão Como fazer o jumper, no alto desta página).")
     if d["rom_mode"]:
         return _item("dispositivo", "ok", "SSD encontrado, em modo de recuperação (%s em ROM mode%s)." %
                      (_descreve(d), porta))
@@ -381,7 +381,7 @@ def _i_dispositivo(c):
 TRAVADO = ("Este SSD não ficou pronto ao ligar: o firmware dele trava ao iniciar. Ele não está em modo de "
            "recuperação (ROM mode), e este aplicativo só recupera a partir desse modo. Corte a energia "
            "(desligue, tire da tomada por 30 segundos e ligue) e verifique de novo. Se continuar assim, "
-           "este aplicativo não consegue recuperá-lo.")
+           "o caminho é forçar o ROM mode com o jumper na placa do SSD.")
 
 _PIOR = {"ok": 0, "info": 1, "aviso": 2, "erro": 3}
 

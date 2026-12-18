@@ -27,6 +27,9 @@ except ImportError as e:
     print(f"Nao consegui importar netac_pipeline de {UPSTREAM}/tools/recovery ({e}).")
     print("Rode scripts/linux/01-baixar-upstream.sh ou defina NETAC_UPSTREAM.")
     sys.exit(2)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # oem.py (tambem sob python -I)
+import oem
+
 for _nome in ("VfioCdev", "Nvme", "flash_file", "cmfg_conf_page", "MAGIC_GRIT",
               "MAGIC_INNO", "BUF_OFF", "REG_CC", "REG_CSTS", "CDEV", "ASQ_OFF", "ACQ_OFF", "SQ0TDBL"):
     if not hasattr(P, _nome):
@@ -244,6 +247,24 @@ def settle(nv, label, maxs=150):
     return ident
 
 
+def conf_com_nome(conf, nome):
+    """A pagina CONF do rdisk com o nome de fabrica nos campos de modelo e serie, ou None (fica a
+    original). So quando os dois campos vem vazios (como no rdisk 3.S.J.11): nada mais muda."""
+    if not nome:
+        print("  CONF: sem nome escolhido; vai o CONF original (nome generico)")
+        return None
+    if len(conf) != oem.TAM or not oem.vazios(conf):
+        print("  CONF: os campos do nome nao estao vazios neste rdisk; vai o CONF original")
+        return None
+    try:
+        novo = bytes(oem.aplica(conf, *nome))
+    except ValueError as e:
+        print(f"  CONF: nome invalido ({e}); vai o CONF original")
+        return None
+    print(f"  CONF: com o nome: modelo {nome[0]!r}, serie {nome[1]!r}")
+    return novo
+
+
 def show_mpinfo(d, label):
     if d is None:
         print(f"[{label}] mpinfo: sem resposta"); return None
@@ -389,8 +410,12 @@ class Fluxo:
     'abrir' devolve o objeto Nvme (o dispositivo real, ou um controlador simulado).
     O keepalive e o tempo entre loader e programmer ficam aqui, nunca na interface."""
 
-    def __init__(self, ui, abrir=abrir_dispositivo):
-        self.ui, self.abrir = ui, abrir
+    def __init__(self, ui, abrir=abrir_dispositivo, nome=None):
+        """'nome': (modelo, serie) escolhido pela pessoa para gravar no CONF. None: fica o CONF do
+        rdisk como veio (nome generico INNOGRIT)."""
+        if nome is not None and not oem.nome_valido(*nome):
+            raise ValueError("nome escolhido inválido")
+        self.ui, self.abrir, self.nome_escolhido = ui, abrir, nome
         self.nv = None
         self.armado = False  # depois da checagem de identidade, qualquer erro inesperado vira hold
         self.etapa_atual = None
@@ -542,6 +567,12 @@ class Fluxo:
         if outros and nand not in vistos:
             hold(f"NAND {', '.join(MFR[c] for c in outros)} nao combina com o pacote {PK['nand']}. "
                  "A etapa destrutiva NAO foi feita.")
+        textos = oem.textos_mpinfo(bytes(d)) if d else None
+        if textos:
+            print(f"textos no mpinfo: produto {textos[0]!r}, codigo {textos[1]!r}")
+        nome_fab = tuple(self.nome_escolhido) if self.nome_escolhido else None
+        print("nome a gravar:", f"modelo {nome_fab[0]!r}, serie {nome_fab[1]!r}" if nome_fab
+              else "nenhum escolhido (fica o nome generico)")
         frase, alerta = "APAGAR E GRAVAR RDISK", f"NAND conferida pelo mpinfo: {PK['nand']}."
         if vistos & set(MFR) != {nand}:
             frase = "APAGAR SEM CONFIRMAR A NAND"
@@ -550,7 +581,9 @@ class Fluxo:
         # ---- etapa 3: destrutiva ----
         self._etapa("confirmacao_destrutiva")
         self.gate_alive("ETAPA 3 (SEM VOLTA): BrandNew + RemoveCheck, gravar rdisk, CONF, commit 0x19,\n"
-                        "SmartClean e BrandNew final. Todos os dados antigos serao perdidos.\n" + alerta, frase)
+                        "SmartClean e BrandNew final. Todos os dados antigos serao perdidos.\n" + alerta + "\n" +
+                        (f"Nome escolhido: {nome_fab[0]}, serie {nome_fab[1]} (vai junto no CONF)." if nome_fab else
+                         "Sem nome escolhido: o SSD fica com o nome generico (da para gravar depois)."), frase)
         self._etapa("destrutiva")
 
         def vendor(nome, opcode, cdw12=0):
@@ -572,8 +605,15 @@ class Fluxo:
             conf, _ = P.cmfg_conf_page(data)
             if not conf:
                 hold("rdisk CMFG sem pagina CONF. Commit NAO enviado.")
-            st = nv.set_fwconfig(conf)
+            conf_nome = conf_com_nome(conf, nome_fab)
+            st = nv.set_fwconfig(conf_nome if conf_nome is not None else conf)
             print("CONF 0xE5:", st)
+            if conf_nome is not None and st is not None and st != 0:
+                # o controlador respondeu com erro (nao ficou comando pendente): tenta o CONF original
+                print("  o CONF com o nome foi recusado; mandando o CONF original (o nome pode ser gravado "
+                      "depois, na Pos-recuperacao)")
+                st = nv.set_fwconfig(conf)
+                print("CONF 0xE5 (original):", st)
             if st != 0:
                 hold("FALHOU a gravacao da pagina CONF. Commit NAO enviado.")
         time.sleep(3)
@@ -589,6 +629,9 @@ class Fluxo:
         falhou = [n for n, op, c in (("SmartClean", 0xD0, 0), ("BrandNew", 0xE4, 1)) if not vendor(n, op, c)]
         final = identify_once(nv, "final")
         print("IDENT FINAL:", final)
+        if nome_fab and final and final[1] != nome_fab[0]:
+            print(f"(o nome {nome_fab[0]!r} deve aparecer depois do corte de energia; se nao aparecer, "
+                  "grave-o pela Pos-recuperacao)")
         if not final:
             falhou.append("Identify final")
         energia = "desligue o PC e corte a energia (chave da fonte) por ~30 s. Reiniciar NAO basta."

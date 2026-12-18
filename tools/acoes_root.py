@@ -7,10 +7,13 @@ sistema). So existem as acoes abaixo; nada de comando livre, caminho ou ambiente
     iommufd                              carrega o modulo que cria /dev/iommu
     preparar --dev 0000:BB:DD.F [--aceitar-id]   liga o SSD ao vfio-pci
     desfazer --dev 0000:BB:DD.F          devolve o SSD (so se estiver no vfio-pci) ao nvme
-    executor --modo check|run --dev ... --uid UID   lanca o executor (unidade systemd)
+    executor --modo check|run --dev ... --uid UID [--modelo M --serie S]   lanca o executor (unidade
+                                         systemd); com o nome, o run o grava no CONF
     smart --dev ...                      SMART do SSD (so leitura)
     apst                                 desliga o APST no GRUB (com backup)
     f3 --dev ... --modo rapido|completo --confirmar NOME --uid UID   APAGA o SSD e testa com F3
+    nome --dev ... (--modelo M --serie S | --voltar)   grava o nome escolhido no SSD recuperado, com
+                                         copia do bloco antes; --voltar regrava a copia mais recente
   python3 tools/acoes_root.py estado     (nao precisa de root)
 
 Saida: linhas de andamento no stdout e, por ultimo, UMA linha JSON {"ok": bool, "mensagem": str, ...}.
@@ -25,6 +28,7 @@ import argparse, errno, fcntl, glob, json, os, re, shutil, stat, subprocess, sys
 RAIZ = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(RAIZ, "tools"))
 import caminhos
+import oem
 UNIDADE, UNIDADE_F3 = "ig5236-executor", "ig5236-f3"
 PASTA_SOCKET = "/run/ig5236"
 LOGS = caminhos.LOGS_ROOT  # pasta do root: nada do que o usuario controla e aberto para escrita
@@ -103,14 +107,25 @@ def abre_log(pasta, prefixo, uid):
     raise Recusa("Não consegui criar o arquivo de registro.")
 
 
+def confere_nome(modelo, serie):
+    """(modelo, serie) escolhido na janela, ou None se nenhum veio. Recusa texto fora do permitido."""
+    if modelo is None and serie is None:
+        return None
+    if not oem.nome_valido(modelo, serie):
+        raise Recusa("Nome inválido: use letras, números e símbolos comuns (sem acentos), modelo com até 40 "
+                     "caracteres e número de série com até 20. Nada foi feito.")
+    return modelo, serie
+
+
 class Acoes:
     """sysfs, dev, proc, pasta, grub e o executor de programas sao injetaveis so para os testes
     (nunca pela linha de comando: como root, isso permitiria escrever em qualquer caminho)."""
 
     def __init__(self, sysfs="/sys", dev="/dev", proc="/proc", rodar=comando, dormir=time.sleep,
-                 pasta=PASTA_SOCKET, grub="/etc/default/grub", logs=LOGS, fw_root=caminhos.FW_ROOT):
+                 pasta=PASTA_SOCKET, grub="/etc/default/grub", logs=LOGS, fw_root=caminhos.FW_ROOT,
+                 nvme=oem.Nvme):
         self.sysfs, self.dev, self.proc, self.rodar, self.dormir = sysfs, dev, proc, rodar, dormir
-        self.pasta, self.grub, self.logs, self.fw_root = pasta, grub, logs, fw_root
+        self.pasta, self.grub, self.logs, self.fw_root, self.nvme = pasta, grub, logs, fw_root, nvme
 
     def pci(self, end, *partes):
         return os.path.join(self.sysfs, "bus/pci/devices", end, *partes)
@@ -327,9 +342,12 @@ class Acoes:
         novo = self.driver(end)
         return {"mensagem": f"Driver agora: {novo or 'nenhum'}.", "driver": novo}
 
-    def executor(self, modo, end, uid):
+    def executor(self, modo, end, uid, modelo=None, serie=None):
         if modo not in ("check", "run"):
             raise Recusa("modo inválido")
+        nome = confere_nome(modelo, serie)
+        if nome and modo != "run":
+            raise Recusa("O nome só vai junto na recuperação.")
         quem = os.environ.get("PKEXEC_UID")
         if quem is not None and quem.isdigit() and int(quem) != uid:
             raise Recusa("O usuário pedido não é o de quem digitou a senha.")
@@ -346,7 +364,8 @@ class Acoes:
                [f"--working-directory={RAIZ}", f"--setenv=NETAC_CDEV={cdev}", "--setenv=NETAC_QSIZE=2",
                 f"--setenv=NETAC_FW_DIR={fw}", f"--setenv=NETAC_PACOTE={caminhos.PACOTE}"] + INIBE +
                [sys.executable, "-B", "-I", os.path.join(RAIZ, "tools", "executor.py"),
-                "--modo", modo, "--dev", end, "--uid", str(uid), "--pasta", self.pasta, "--logs", self.logs])
+                "--modo", modo, "--dev", end, "--uid", str(uid), "--pasta", self.pasta, "--logs", self.logs] +
+               (["--modelo", nome[0], "--serie", nome[1]] if nome else []))
         cod, saida = self.rodar(cmd, 30)
         if cod != 0:
             raise Recusa(f"Não consegui iniciar o executor (systemd-run falhou): {saida}")
@@ -483,6 +502,131 @@ class Acoes:
         return {"mensagem": "Teste F3 aprovado: nenhum dado perdido." if bom else "Teste F3 encontrou perda de dados.",
                 "aprovado": bom}
 
+    def pasta_copias(self):
+        return pasta_nossa(os.path.join(os.path.dirname(self.fw_root), "config-ssd"), 0o700)
+
+    def copia_mais_recente(self):
+        pasta = self.pasta_copias()
+        nomes = sorted(n for n in os.listdir(pasta) if re.fullmatch(r"config-\d{8}-\d{6}(-\d+)?\.bin", n))
+        if not nomes:
+            raise Recusa("Não há cópia do nome anterior neste computador. Nada foi feito.")
+        caminho = os.path.join(pasta, nomes[-1])
+        dados = oem.le_arquivo(caminho)
+        if dados is None:
+            raise Recusa(f"A cópia {caminho} não pôde ser lida. Nada foi feito.")
+        return caminho, bytearray(dados)
+
+    def guarda_copia(self, cfg):
+        base = os.path.join(self.pasta_copias(), time.strftime("config-%Y%m%d-%H%M%S"))
+        for n in range(100):
+            nome = base + (f"-{n}" if n else "") + ".bin"
+            try:
+                fd = os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "wb") as f:
+                f.write(bytes(cfg))
+                f.flush()
+                os.fsync(f.fileno())
+            return nome
+        raise Recusa("Não consegui guardar a cópia do bloco de configuração. Nada foi feito.")
+
+    def nome(self, end, voltar=False, modelo=None, serie=None):
+        """Grava o nome escolhido (ou, com voltar, a copia anterior) no bloco de configuracao do SSD
+        ja recuperado. Antes: confere que o firmware e o 3.S.J.11, que o bloco tem o nome atual nos
+        lugares esperados e guarda uma copia. Depois: le de volta e reinicia o controlador."""
+        escolhido = confere_nome(modelo, serie)
+        if escolhido and voltar:
+            raise Recusa("Escolha voltar ao nome anterior OU um nome novo.")
+        did = self.confere_dev(end, aceitar_id=True)
+        if did == ID_ROM:
+            raise Recusa("O SSD está em ROM mode: o nome só pode ser mudado depois da recuperação.")
+        if self.executor_ativo():
+            raise Recusa("A recuperação está rodando. Espere ela terminar.")
+        if self.driver(end) != "nvme":
+            raise Recusa("O SSD não está no uso normal do sistema (driver nvme). Corte a energia e tente de novo.")
+        ctrls = sorted(os.path.basename(p) for p in glob.glob(self.pci(end, "nvme", "nvme*"))
+                       if re.fullmatch(r"nvme\d+", os.path.basename(p)))
+        if not ctrls:
+            raise Recusa("O sistema ainda não criou o controlador do SSD. Tente de novo em alguns segundos.")
+        self.confere_nao_montado(end)
+        for b in self.blocos(end):
+            self.exclusivo(b)
+        if voltar:
+            copia, alvo_cfg = self.copia_mais_recente()
+            if len(alvo_cfg) != oem.TAM:
+                raise Recusa("A cópia não tem 4 KB. Nada foi feito.")
+            alvo = oem.campos(alvo_cfg)
+        elif escolhido:
+            alvo = escolhido
+        else:
+            raise Recusa("Escolha o modelo e o número de série a gravar. Nada foi feito.")
+        caminho = os.path.join(self.dev, ctrls[0])
+        print(f"ETAPA lendo o SSD ({caminho})", flush=True)
+        n = self.nvme(caminho)
+        try:
+            ident = n.identidade()
+            if ident is None:
+                raise Recusa("O SSD não respondeu à identificação. Nada foi feito.")
+            modelo, serie, fw = ident
+            print(f"  agora: modelo '{modelo}', série '{serie}', firmware '{fw}'", flush=True)
+            if fw != oem.FIRMWARE_CONFERIDO:
+                raise Recusa(f"O firmware é '{fw}', não o {oem.FIRMWARE_CONFERIDO}: os lugares do nome só foram "
+                             "conferidos nesse firmware. Nada foi feito.")
+            st, cfg = n.ler_config()
+            if st != 0:
+                raise Recusa(f"O SSD não entregou o bloco de configuração (status {st:#x}). Nada foi feito.")
+            if oem.campos(cfg) == alvo:
+                return {"mensagem": f"O SSD já está com o nome {alvo[0]} (série {alvo[1]}). Nada foi gravado.",
+                        "modelo": alvo[0], "serie": alvo[1], "mudou": False}
+            achado = "vazios" if oem.vazios(cfg) else "modelo '%s', série '%s'" % oem.campos(cfg)
+            print(f"  campos do nome no bloco: {achado}", flush=True)
+            # Sem --voltar, os campos tem de estar vazios (como a recuperacao grava) ou ter o nome atual.
+            # Com --voltar, a garantia e a copia: ela so pode diferir do bloco atual nos campos do nome.
+            if not voltar and not oem.vazios(cfg) and oem.campos(cfg) != (modelo, serie):
+                raise Recusa("O bloco de configuração não tem o nome atual nos lugares esperados: gravar ali "
+                             "seria arriscado. Nada foi feito.")
+            novo = bytearray(alvo_cfg) if voltar else oem.aplica(cfg, *alvo)
+            diferentes = [i for i in range(oem.TAM) if novo[i] != cfg[i]
+                          and not (oem.SN_OFF <= i < oem.SN_OFF + oem.SN_LEN
+                                   or oem.MODELO_OFF <= i < oem.MODELO_OFF + oem.MODELO_LEN)]
+            if diferentes:
+                raise Recusa("A cópia difere do bloco atual fora dos campos do nome. Nada foi feito.")
+            backup = self.guarda_copia(cfg)
+            print(f"ETAPA cópia do bloco atual guardada em {backup}", flush=True)
+            print(f"ETAPA gravando: modelo '{alvo[0]}', série '{alvo[1]}'", flush=True)
+            st = n.gravar_config(novo)
+            if st != 0:
+                raise Recusa(f"O SSD recusou a gravação (status {st:#x}). A cópia do bloco anterior está em {backup}.")
+            self.dormir(1)
+            st, lido = n.ler_config()
+            if st != 0 or oem.campos(lido) != alvo:
+                raise Recusa(f"A conferência depois de gravar não bateu. A cópia do bloco anterior está em {backup}.")
+            print("ETAPA conferido: o bloco tem o nome novo. Reiniciando o controlador", flush=True)
+            try:
+                n.reiniciar()
+            except OSError as e:
+                print(f"  o reinício do controlador falhou ({e.strerror}): o nome vale depois do corte de energia",
+                      flush=True)
+        finally:
+            n.fechar()
+        self.dormir(5)
+        depois = None
+        try:
+            n2 = self.nvme(caminho)
+            try:
+                depois = n2.identidade()
+            finally:
+                n2.fechar()
+        except OSError:
+            pass
+        if depois:
+            print(f"  depois: modelo '{depois[0]}', série '{depois[1]}', firmware '{depois[2]}'", flush=True)
+        return {"mensagem": f"Nome gravado: {alvo[0]}, série {alvo[1]}. Para o sistema mostrar o nome novo em todo "
+                            "lugar, desligue e ligue o computador.",
+                "modelo": alvo[0], "serie": alvo[1], "backup": backup, "mudou": True,
+                "depois": list(depois) if depois else None}
+
     def estado(self):
         ativo, f3 = self.executor_ativo(), self.unidade_ativa(UNIDADE_F3)
         logs = sorted(glob.glob(os.path.join(self.logs, "f3-*.log")), key=os.path.getmtime)
@@ -507,11 +651,18 @@ def main(argv=None, acoes=None):
     s.add_argument("--modo", choices=("check", "run"), required=True)
     s.add_argument("--dev", required=True)
     s.add_argument("--uid", type=int, required=True)
+    s.add_argument("--modelo")
+    s.add_argument("--serie")
     s = sub.add_parser("f3")
     s.add_argument("--dev", required=True)
     s.add_argument("--modo", choices=("rapido", "completo"), required=True)
     s.add_argument("--confirmar", required=True)
     s.add_argument("--uid", type=int, required=True)
+    s = sub.add_parser("nome")
+    s.add_argument("--dev", required=True)
+    s.add_argument("--voltar", action="store_true")
+    s.add_argument("--modelo")
+    s.add_argument("--serie")
     s = sub.add_parser("f3-trabalho")  # interno: so a unidade systemd do F3 chama
     s.add_argument("--dev", required=True)
     s.add_argument("--modo", choices=("rapido", "completo"), required=True)
@@ -527,11 +678,12 @@ def main(argv=None, acoes=None):
             "dependencias": lambda: acoes.dependencias(a.multiverse),
             "preparar": lambda: acoes.preparar(a.dev, a.aceitar_id),
             "desfazer": lambda: acoes.desfazer(a.dev),
-            "executor": lambda: acoes.executor(a.modo, a.dev, a.uid),
+            "executor": lambda: acoes.executor(a.modo, a.dev, a.uid, a.modelo, a.serie),
             "smart": lambda: acoes.smart(a.dev),
             "apst": lambda: acoes.apst(),
             "f3": lambda: acoes.f3(a.dev, a.modo, a.confirmar, a.uid),
             "f3-trabalho": lambda: acoes.f3_trabalho(a.dev, a.modo, a.confirmar, a.log),
+            "nome": lambda: acoes.nome(a.dev, a.voltar, a.modelo, a.serie),
             "estado": lambda: acoes.estado(),
         }[a.acao]
         r = dict(acao(), ok=True)

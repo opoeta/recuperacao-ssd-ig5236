@@ -30,6 +30,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import janela_modelo as J
+import caminhos
+import nomes_conhecidos
+import oem
 
 APP_ID = J.APP_ID
 CSS = """
@@ -77,6 +80,7 @@ ICONES_ETAPA = {
 }
 PAGINAS = (
     ("inicio", "Início", "go-home-symbolic"),
+    ("tutorial", "Tutorial guiado", "help-browser-symbolic"),
     ("diagnostico", "Diagnóstico", "utilities-system-monitor-symbolic"),
     ("preparacao", "Preparação", "view-list-symbolic"),
     ("recuperacao", "Recuperação", "media-flash-symbolic"),
@@ -215,6 +219,7 @@ class Janela(Adw.ApplicationWindow):
         self._lancados = []             # executores simulados lancados por esta janela
         self._chave_painel = None       # (pid, id) do pedido desenhado no painel
         self._diag_rodando = False
+        self._jumpers, self._diag_visto = [], False
         self._ocupado = False           # ha uma acao em andamento (com ou sem senha)
         self._lancando = False          # um executor foi lancado e o "ola" ainda nao chegou
         self._botoes_acao = []          # botoes que ficam desabilitados enquanto ha acao
@@ -257,7 +262,8 @@ class Janela(Adw.ApplicationWindow):
 
         # conteudo
         self.pilha = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
-        for nome, construir in (("inicio", self._pagina_inicio), ("diagnostico", self._pagina_diagnostico),
+        for nome, construir in (("inicio", self._pagina_inicio), ("tutorial", self._pagina_tutorial),
+                                ("diagnostico", self._pagina_diagnostico),
                                 ("preparacao", self._pagina_preparacao), ("recuperacao", self._pagina_recuperacao),
                                 ("pos", self._pagina_pos), ("registros", self._pagina_registros)):
             self.pilha.add_named(construir(), nome)
@@ -763,7 +769,9 @@ class Janela(Adw.ApplicationWindow):
         self.b_atalho = self._botao("Adicionar ao _menu de aplicativos", self._criar_atalho,
                                     visible=not J.atalho_dispensado(),
                                     tooltip_text="Cria um atalho para abrir este aplicativo pelo menu do sistema")
-        grupo.add(self._rodape(self.b_atalho, self._botao("_Começar", self._comecar, "suggested-action")))
+        grupo.add(self._rodape(self.b_atalho, self._botao("_Tutorial guiado", lambda: self._abre_tutorial(),
+                                                          tooltip_text="Passo a passo ilustrado, aqui no aplicativo"),
+                               self._botao("_Começar", self._comecar, "suggested-action")))
         pagina.add(grupo)
         return pagina
 
@@ -832,6 +840,7 @@ class Janela(Adw.ApplicationWindow):
             caixa.append(w)
         topo.add(caixa)
         pagina.add(topo)
+        pagina.add(self._grupo_jumper())
         self.grupo_devs = Adw.PreferencesGroup(title="SSD encontrado")
         self.grupo_itens = Adw.PreferencesGroup(title="O que foi conferido")
         pagina.add(self.grupo_devs)
@@ -889,8 +898,16 @@ class Janela(Adw.ApplicationWindow):
             icone, classe = ICONES_ESTADO[pior]
             self.icone_resumo.set_from_icon_name(icone)
             self.icone_resumo.set_css_classes([classe])
+            self._diag_visto = True
+            for d in devs:
+                if isinstance(d, dict) and d.get("travado") and J.dev_valido(d.get("endereco")):
+                    self.estado.viu_travado(d["endereco"])
+            if J.jumper_resolvido(devs, self.estado):
+                self.estado.esquece_jumper()
             self._atualiza_dispositivos()
             self._atualiza_pos()
+            self._atualiza_jumper()
+            self._atualiza_tutorial()
         finally:
             if self._diag_de_novo:
                 self._verificar()
@@ -1024,6 +1041,7 @@ class Janela(Adw.ApplicationWindow):
         self.rotulo_pos = rotulo(classes=("title-4",))
         grupo.add(self.rotulo_pos)
         pagina.add(grupo)
+        pagina.add(self._grupo_jumper())
 
         grupo = Adw.PreferencesGroup(
             title="1. Corte de energia",
@@ -1075,7 +1093,23 @@ class Janela(Adw.ApplicationWindow):
         pagina.add(grupo)
 
         grupo = Adw.PreferencesGroup(
-            title="5. Economia de energia (opcional)",
+            title="5. Nome do SSD (opcional)",
+            description="Depois da recuperação o SSD aparece com o nome genérico do firmware (INNOGRIT). Escolha o "
+                        "modelo do seu SSD numa lista de modelos conhecidos (ou digite) e o número de série da "
+                        "etiqueta. Só o nome muda: os dados do disco não são tocados. Uma cópia do bloco atual é "
+                        "guardada antes. Pede a senha.")
+        self.linha_nome = Adw.ActionRow(title="Modelo e número de série", use_markup=False, title_lines=0, subtitle_lines=0)
+        self.icone_nome = self._icone("dialog-information-symbolic", "dim-label")
+        self.linha_nome.add_prefix(self.icone_nome)
+        self.b_nome_voltar = self._botao("Voltar ao nome anterior…", self._nome_voltar, acao=True)
+        self.b_nome = self._botao("_Gravar o nome…", self._nome, "suggested-action", acao=True)
+        self.linha_nome.add_suffix(self.b_nome_voltar)
+        self.linha_nome.add_suffix(self.b_nome)
+        grupo.add(self.linha_nome)
+        pagina.add(grupo)
+
+        grupo = Adw.PreferencesGroup(
+            title="6. Economia de energia (opcional)",
             description="Há relatos de que este controlador trava nos modos de economia de energia mais profundos "
                         "(APST). Desligá-los é uma precaução.")
         linha = Adw.ActionRow(title="Desligar a economia de energia profunda do SSD",
@@ -1087,7 +1121,7 @@ class Janela(Adw.ApplicationWindow):
         pagina.add(grupo)
 
         self.grupo_pos_devs = Adw.PreferencesGroup(
-            title="6. Devolver o SSD ao uso normal",
+            title="7. Devolver o SSD ao uso normal",
             description="Depois do corte de energia o SSD volta SOZINHO ao uso normal: não precisa fazer nada "
                         "aqui. Este botão só serve se você preparou o SSD e desistiu de gravar, sem reiniciar.")
         pagina.add(self.grupo_pos_devs)
@@ -1149,12 +1183,177 @@ class Janela(Adw.ApplicationWindow):
         self.icone_f3.set_from_icon_name(icone)
         self.icone_f3.set_css_classes([classe])
         self._pode(self.b_apst, cortou)
+        nome_s = J.situacao_nome(disco, pos)
+        self.linha_nome.set_subtitle(nome_s["texto"])
+        self._pode(self.b_nome, cortou and nome_s["pode"])
+        self.b_nome_voltar.set_visible(nome_s["pode_voltar"])
+        self._pode(self.b_nome_voltar, nome_s["pode_voltar"])
+        feito = bool(pos.get("nome"))
+        self.icone_nome.set_from_icon_name("object-select-symbolic" if feito else "dialog-information-symbolic")
+        self.icone_nome.set_css_classes(["success"] if feito else ["dim-label"])
         self.b_recomecar.set_visible(bool(fim or pos))
 
     def _cortou(self):
-        self.estado.marca_pos("cortou")
-        self._atualiza_pos()
-        self._verificar()
+        def feito():
+            self.estado.marca_pos("cortou")
+            self._atualiza_pos()
+            self._atualiza_jumper()
+            self._verificar()
+
+        if self.estado["jumper"]:
+            self._pergunta("Você tirou o jumper?",
+                           "Este SSD foi recuperado com o jumper do ROM mode. Com o computador desligado e fora da "
+                           "tomada, o jumper precisa ser TIRADO antes do corte de energia; senão o SSD volta em ROM "
+                           "mode e parece que nada funcionou.", "Tirei o jumper e cortei a energia", feito,
+                           destrutivo=False)
+        else:
+            feito()
+
+    # ------------------------------------------------------------ jumper do ROM mode
+    def _grupo_jumper(self):
+        """Faixa que orienta o jumper quando o diagnostico pede (fica escondida nos outros casos)."""
+        grupo = Adw.PreferencesGroup(visible=False)
+        linha = Adw.ActionRow(use_markup=False, title_lines=0, subtitle_lines=0)
+        icone = Gtk.Image(icon_name="dialog-information-symbolic", pixel_size=32)
+        linha.add_prefix(icone)
+        linha.add_suffix(self._botao("Como fazer o _jumper…", self._mostra_jumper, "suggested-action"))
+        grupo.add(linha)
+        self._jumpers.append((grupo, linha, icone))
+        return grupo
+
+    def _atualiza_jumper(self):
+        g = J.gatilho_jumper(self.devs, self.estado) if self._diag_visto else None
+        icone, classe = ICONES_ESTADO[g["nivel"]] if g else ICONES_ESTADO["info"]
+        for grupo, linha, img in self._jumpers:
+            grupo.set_visible(g is not None)
+            if g:
+                linha.set_title(g["titulo"])
+                linha.set_subtitle(g["texto"])
+                img.set_from_icon_name(icone)
+                img.set_css_classes([classe])
+
+    def _mostra_jumper(self):
+        d = Adw.AlertDialog(heading="Jumper do ROM mode",
+                            body="Força o SSD a subir no modo de recuperação quando o firmware dele trava ao ligar.")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        caixa.append(self._figura("jumper.svg", 200))
+        for n, passo in enumerate(J.JUMPER_PASSOS, 1):
+            caixa.append(rotulo(f"{n}. {passo}"))
+        caixa.append(rotulo("Atenção: " + J.JUMPER_RISCO, classes=("warning",)))
+        d.set_extra_child(caixa)
+        d.add_response("tutorial", "Ver no tutorial")
+        d.add_response("ok", "Entendi")
+        d.set_default_response("ok")
+        d.set_close_response("ok")
+        d.choose(self, None, self._seguro(
+            lambda dlg, res: dlg.choose_finish(res) == "tutorial" and self._abre_tutorial("jumper")))
+
+    # ------------------------------------------------------------ tutorial guiado
+    def _pagina_tutorial(self):
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        topo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.rotulo_tut_prog = rotulo(classes=("dim-label", "caption"))
+        self.barra_tut = Gtk.ProgressBar()
+        topo.append(self.rotulo_tut_prog)
+        topo.append(self.barra_tut)
+        caixa.append(margens(topo, 12))
+        self.pilha_tut = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self._tut_escolhas, self._tut_checks = {}, []
+        marcados = set(self.estado["tutorial"])
+        for passo in J.TUTORIAL_PASSOS:
+            self.pilha_tut.add_named(self._passo_tutorial(passo, marcados), passo["id"])
+        caixa.append(self.pilha_tut)
+        caixa.append(Gtk.Separator())
+        self.b_tut_ant = self._botao("← _Anterior", lambda: self._tut_anda(0))
+        self.b_tut_prox = self._botao("_Próximo →", lambda: self._tut_anda(1), "suggested-action")
+        self.rotulo_tut_onde = rotulo(classes=("dim-label",), hexpand=True, justify=Gtk.Justification.CENTER)
+        self.rotulo_tut_onde.set_xalign(0.5)
+        nav = Gtk.Box(spacing=12)
+        for w in (self.b_tut_ant, self.rotulo_tut_onde, self.b_tut_prox):
+            nav.append(w)
+        caixa.append(margens(nav, 10))
+        self._tut_vai(J.TUTORIAL_SEQUENCIA[0])
+        return caixa
+
+    def _passo_tutorial(self, passo, marcados):
+        pagina = Adw.PreferencesPage()
+        grupo = Adw.PreferencesGroup(title=passo["titulo"], description=passo["texto"])
+        if passo.get("figura"):
+            grupo.add(self._figura(passo["figura"], 190))
+        pagina.add(grupo)
+        if passo.get("escolhas"):
+            grupo = Adw.PreferencesGroup(title="Qual é o seu caso?")
+            for texto, destino in passo["escolhas"]:
+                linha = Adw.ActionRow(title=texto, use_markup=False, activatable=True, title_lines=0)
+                linha.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+                linha.connect("activated", self._seguro(lambda _l, d=destino: self._tut_vai(d)))
+                self._tut_escolhas[destino] = linha
+                grupo.add(linha)
+            pagina.add(grupo)
+        if passo.get("itens"):
+            grupo = Adw.PreferencesGroup(title="Marque o que já fez")
+            for id_, texto in passo["itens"]:
+                linha = Adw.ActionRow(title=texto, use_markup=False, title_lines=0)
+                check = Gtk.CheckButton(valign=Gtk.Align.CENTER, active=id_ in marcados)
+                check.connect("toggled", self._seguro(lambda b, i=id_: self._tut_marca(i, b.get_active())))
+                linha.add_prefix(check)
+                linha.set_activatable_widget(check)
+                grupo.add(linha)
+            pagina.add(grupo)
+        if passo.get("ir"):
+            nome, texto = passo["ir"]
+            grupo = Adw.PreferencesGroup()
+            grupo.add(self._rodape(self._botao(texto, lambda n=nome: self._mostra_pagina(n), "pill")))
+            pagina.add(grupo)
+        return pagina
+
+    def _tut_marca(self, id_, ativo):
+        marcados = [i for i in self.estado["tutorial"] if i != id_] + ([id_] if ativo else [])
+        self.estado.salvar(tutorial=marcados)
+        self._atualiza_tutorial()
+
+    def _tut_vai(self, id_):
+        if J.passo_tutorial(id_) is None:
+            return
+        self.pilha_tut.set_visible_child_name(id_)
+        self._atualiza_tutorial()
+
+    def _tut_anda(self, para_frente):
+        ant, prox = J.tutorial_vizinhos(self.pilha_tut.get_visible_child_name())
+        alvo = prox if para_frente else ant
+        if alvo:
+            self._tut_vai(alvo)
+
+    def _abre_tutorial(self, passo=None):
+        self._mostra_pagina("tutorial")
+        if passo:
+            self._tut_vai(passo)
+
+    def _atualiza_tutorial(self):
+        if not hasattr(self, "pilha_tut"):
+            return
+        atual = self.pilha_tut.get_visible_child_name()
+        ant, prox = J.tutorial_vizinhos(atual)
+        self.b_tut_ant.set_sensitive(ant is not None)
+        self.b_tut_prox.set_sensitive(prox is not None)
+        passo = J.passo_tutorial(atual)
+        if passo.get("ramo"):
+            self.rotulo_tut_onde.set_label(f"Caso especial: {passo['titulo']}")
+        else:
+            n = J.TUTORIAL_SEQUENCIA.index(atual) + 1
+            self.rotulo_tut_onde.set_label(f"Passo {n} de {len(J.TUTORIAL_SEQUENCIA)}: {passo['titulo']}")
+        feitos, total = J.tutorial_progresso(self.estado["tutorial"])
+        self.barra_tut.set_fraction(feitos / total if total else 0)
+        self.rotulo_tut_prog.set_label(f"{feitos} de {total} itens marcados (fica salvo)")
+        caso = J.tutorial_caso(self.devs) if self._diag_visto else None
+        destino_caso = {"rom": "preparar"}.get(caso, caso)
+        for destino, linha in self._tut_escolhas.items():
+            if destino == destino_caso:
+                linha.set_subtitle("É o que o Diagnóstico mostra agora.")
+                linha.add_css_class("accent")
+            else:
+                linha.set_subtitle("")
+                linha.remove_css_class("accent")
 
     def _esquecer(self):
         self._pergunta("Esquecer esta recuperação?",
@@ -1195,6 +1394,118 @@ class Janela(Adw.ApplicationWindow):
 
         self._acao("Ler a saúde do disco", lambda: J.comando_root("smart", dev=disco["dev"]), senha=True,
                    ao_fim=fim, timeout=900, matar=False)
+
+    def _nome(self):
+        disco = self._disco_pos()
+        if not disco:
+            return
+        textos = oem.ler_textos_mpinfo(caminhos.FW_ROOT)
+        sugerido = nomes_conhecidos.sugestao(textos[0] if textos else None, disco.get("tamanho_bytes"))
+
+        def gravar(nome):
+            def fim(r):
+                if r["ok"] and r["dados"].get("mudou") is not False:
+                    self.estado.marca_pos("nome")
+                    self.estado.marca_pos("nome_gravado", [r["dados"].get("modelo"), r["dados"].get("serie")])
+                self._atualiza_pos()
+            self._acao("Gravar o nome do SSD", lambda: J.comando_root("nome", dev=disco["dev"], nome=nome),
+                       senha=True, ao_fim=fim, repetir=False, timeout=300, matar=False)
+
+        self._pede_nome(sugerido, gravar)
+
+    def _combo_modelos(self, modelo, serie, dica, sugerido=None):
+        """Lista de modelos conhecidos (tools/nomes_conhecidos.py). Escolher um preenche o campo do
+        modelo e mostra o formato do numero de serie. A ultima opcao e digitar outro."""
+        entradas = nomes_conhecidos.lista() + nomes_conhecidos.ssds_deste_computador()
+        combo = Adw.ComboRow(title="Modelo conhecido", subtitle="Escolha o seu SSD, ou digite abaixo",
+                             model=Gtk.StringList.new([nomes_conhecidos.rotulo(e) for e in entradas] +
+                                                      ["Outro: digitar o modelo"]))
+
+        def escolheu(*_):
+            i = combo.get_selected()
+            e = entradas[i] if i < len(entradas) else None
+            if e:
+                modelo.set_text(e["modelo"])
+                partes = [f"Número de série: {e['formato_serie']}"] if e.get("formato_serie") else []
+                if e.get("local"):
+                    partes.append("Modelo copiado de um SSD instalado neste computador.")
+                partes.append("Use o número da etiqueta do SSD; não copie o de outro disco.")
+                if e.get("confianca") != "confirmado":
+                    partes.append("Modelo ainda não confirmado num SSD de verdade.")
+                dica.set_label(" ".join(partes))
+                serie.set_title(f"Número de série (ex.: {e['exemplo_serie']})" if e.get("exemplo_serie")
+                                else "Número de série (até 20 caracteres)")
+            else:
+                dica.set_label("Digite o modelo exatamente como o SSD aparecia antes (no CrystalDiskInfo, por "
+                               "exemplo) e o número de série da etiqueta.")
+                serie.set_title("Número de série (até 20 caracteres)")
+        combo.connect("notify::selected", self._seguro(escolheu))
+        combo.set_selected(entradas.index(sugerido) if sugerido in entradas else len(entradas))
+        escolheu()
+        return combo
+
+    def _pede_nome(self, sugerido, ao_ok):
+        """Dialogo com o modelo e o numero de serie (preenchidos com o de fabrica, se houver)."""
+        d = Adw.AlertDialog(
+            heading="Nome do SSD",
+            body="Escolha o modelo do seu SSD e digite o número de série da etiqueta. Só o nome muda: os dados não "
+                 "são tocados, e uma cópia do bloco atual fica guardada para voltar atrás.")
+        d.add_response("voltar", "Voltar")
+        d.add_response("sim", "Gravar o nome")
+        d.set_response_appearance("sim", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("voltar")
+        d.set_close_response("voltar")
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        lista = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        lista.add_css_class("boxed-list")
+        modelo = Adw.EntryRow(title="Modelo (até 40 caracteres)")
+        serie = Adw.EntryRow(title="Número de série (até 20 caracteres)")
+        aviso = rotulo(classes=("caption", "error"))
+        dica = rotulo(classes=("caption", "dim-label"))
+        lista.append(self._combo_modelos(modelo, serie, dica, sugerido))
+        lista.append(modelo)
+        lista.append(serie)
+        caixa.append(lista)
+        caixa.append(dica)
+        caixa.append(aviso)
+
+        def confere(*_):
+            erro = J.erro_do_nome(modelo.get_text(), serie.get_text())
+            aviso.set_label(erro)
+            aviso.set_visible(bool(erro))
+            d.set_response_enabled("sim", not erro)
+
+        for e in (modelo, serie):
+            e.connect("changed", self._seguro(confere))
+        confere()
+        d.set_extra_child(caixa)
+
+        def respondeu(dlg, res):
+            if dlg.choose_finish(res) == "sim":
+                nome = J.nome_digitado(modelo.get_text(), serie.get_text())
+                if nome:
+                    ao_ok(nome)
+        d.choose(self, None, self._seguro(respondeu))
+
+    def _nome_voltar(self):
+        disco = self._disco_pos()
+        if not disco:
+            return
+
+        def fim(r):
+            if r["ok"]:
+                self.estado.marca_pos("nome", False)
+            self._atualiza_pos()
+
+        self._pergunta(
+            "Voltar ao nome anterior?",
+            "O SSD volta a se apresentar com o nome que tinha antes da troca (a cópia guardada). Os dados não são "
+            "tocados.",
+            "Voltar",
+            lambda: self._acao("Voltar ao nome anterior",
+                               lambda: J.comando_root("nome", dev=disco["dev"], voltar=True),
+                               senha=True, ao_fim=fim, repetir=False, timeout=300, matar=False),
+            destrutivo=False)
 
     def _apst(self):
         self._pergunta("Desligar a economia de energia profunda?",
@@ -1364,6 +1675,7 @@ class Janela(Adw.ApplicationWindow):
     def _tela_dispositivo(self):
         pagina = Adw.PreferencesPage()
         pagina.add(Adw.PreferencesGroup(description=J.texto_do_que_vem()))
+        pagina.add(self._grupo_jumper())
         self.grupo_escolha = Adw.PreferencesGroup(
             title="Passo 1 de 3 — Qual SSD?",
             description="Aparecem aqui só os SSDs já preparados na página Preparação.")
@@ -1407,6 +1719,30 @@ class Janela(Adw.ApplicationWindow):
                                          "error" if i == 0 else "warning", 24))
             self.grupo_avisos.add(linha)
         pagina.add(self.grupo_avisos)
+
+        grupo = Adw.PreferencesGroup(
+            title="Nome do SSD depois da recuperação",
+            description="Opcional: o firmware novo se apresenta como “INNOGRIT”. Escolha aqui o modelo do seu SSD e "
+                        "digite o número de série da etiqueta para ele já sair com o nome certo. Também dá para fazer "
+                        "isso depois, na Pós-recuperação.")
+        self.troca_nome_run = Adw.SwitchRow(title="Gravar o modelo e o número de série",
+                                            subtitle="Desligado: fica o nome genérico (INNOGRIT).")
+        self.modelo_run = Adw.EntryRow(title="Modelo (até 40 caracteres)", visible=False)
+        self.serie_run = Adw.EntryRow(title="Número de série (até 20 caracteres)", visible=False)
+        self.dica_nome_run = rotulo(classes=("caption", "dim-label"), visible=False)
+        textos = oem.ler_textos_mpinfo(caminhos.FW_ROOT)  # de uma gravacao anterior, se houver
+        self.combo_run = self._combo_modelos(self.modelo_run, self.serie_run, self.dica_nome_run,
+                                             nomes_conhecidos.sugestao(textos[0]) if textos else None)
+        self.combo_run.set_visible(False)
+        self.aviso_nome_run = rotulo(classes=("caption", "error"), visible=False)
+        self.troca_nome_run.connect("notify::active", self._seguro(lambda *_: self._atualiza_nome_run()))
+        for e in (self.modelo_run, self.serie_run):
+            e.connect("changed", self._seguro(lambda *_: self._atualiza_nome_run()))
+        for w in (self.troca_nome_run, self.combo_run, self.modelo_run, self.serie_run, self.dica_nome_run,
+                  self.aviso_nome_run):
+            grupo.add(w)
+        pagina.add(grupo)
+
         grupo = Adw.PreferencesGroup(
             title="Confirmação",
             description=f"Se está tudo certo, digite {J.FRASE_PRONTO} no campo abaixo. O sistema vai pedir a senha, e "
@@ -1580,9 +1916,27 @@ class Janela(Adw.ApplicationWindow):
         self._acao("Iniciar a verificação", lambda: J.comando_root("executor", modo="check", dev=dev),
                    senha=True, ao_ok=lancado, timeout=900, matar=False)
 
+    def _nome_run(self):
+        """(False, None): nome de fabrica; (True, (modelo, serie)): o escolhido; (True, None): invalido."""
+        if not self.troca_nome_run.get_active():
+            return False, None
+        return True, J.nome_digitado(self.modelo_run.get_text(), self.serie_run.get_text())
+
+    def _atualiza_nome_run(self):
+        ativo = self.troca_nome_run.get_active()
+        for e in (self.combo_run, self.modelo_run, self.serie_run, self.dica_nome_run):
+            e.set_visible(ativo)
+        erro = J.erro_do_nome(self.modelo_run.get_text(), self.serie_run.get_text()) if ativo else ""
+        self.aviso_nome_run.set_label(erro)
+        self.aviso_nome_run.set_visible(bool(erro))
+        self._atualiza_assistente()
+
     def _lancar_run(self):
         dev = self.dev_escolhido
         if not (self.regra.pode(dev) and J.pronto_confere(self.entrada_pronto.get_text())):
+            return
+        escolheu, nome = self._nome_run()
+        if escolheu and nome is None:
             return
         if self.modelo.ola is not None or self._travado():
             return
@@ -1595,7 +1949,7 @@ class Janela(Adw.ApplicationWindow):
             self.tela = "inicio"
             self._espera_executor()
 
-        self._acao("Iniciar a recuperação", lambda: J.comando_root("executor", modo="run", dev=dev),
+        self._acao("Iniciar a recuperação", lambda: J.comando_root("executor", modo="run", dev=dev, nome=nome),
                    senha=True, ao_ok=lancado, repetir=False, timeout=900, matar=False)
 
     def _atualiza_assistente(self):
@@ -1613,7 +1967,9 @@ class Janela(Adw.ApplicationWindow):
                          ("dialog-information-symbolic", "dim-label"))
         self.icone_check.set_from_icon_name(icone)
         self.icone_check.set_css_classes([classe])
-        self._pode(self.botao_run, pode and livre and J.pronto_confere(self.entrada_pronto.get_text()))
+        escolheu, nome = self._nome_run()
+        self._pode(self.botao_run, pode and livre and J.pronto_confere(self.entrada_pronto.get_text())
+                   and not (escolheu and nome is None))
         ident = self.regra.ident if pode else None
         if ident:
             self.linha_alvo.set_subtitle(f"Modelo “{ident[1]}”, número de série “{ident[0]}”, no endereço {dev}.\n"
@@ -1699,6 +2055,10 @@ class Janela(Adw.ApplicationWindow):
         if self.regra.fim(m):
             self.estado.salvar(ultimo_check={"dev": self.regra.liberado, "quando": time.time(),
                                              "estado": self.regra.visto[1]})
+        visto = self.regra.visto
+        if visto and visto[1] == "travado" and not m.simulacao and J.dev_valido(visto[0]):
+            self.estado.viu_travado(visto[0])
+            self._atualiza_jumper()
         self._gravacao_no_fim()
         self._lista_registros()
 

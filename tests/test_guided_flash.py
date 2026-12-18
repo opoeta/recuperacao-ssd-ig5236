@@ -69,7 +69,7 @@ def carrega():
 
 
 def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0, recovery=0, modo="run",
-          explode=None, patches=None, ui_classe=None, **ui):
+          explode=None, patches=None, ui_classe=None, conf_st=(0,), conf=b"c", nome=None, **ui):
     """Roda o fluxo e devolve log (o que foi enviado/pedido), codigo de saida e etapas."""
     log, atual = [], list(ident)
     P, g = carrega()
@@ -89,7 +89,10 @@ def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0, recovery=0,
         def to_recovery(self): return recovery
         def get_mpinfo(self, *a, **k):  # lista: uma resposta por chamada, a ultima se repete
             return (mp.pop(0) if len(mp) > 1 else mp[0]) if isinstance(mp, list) else mp
-        def set_fwconfig(self, p): return 0
+        def set_fwconfig(self, p):
+            log.append(("CONF", bytes(p)))
+            n = sum(1 for x in log if isinstance(x, tuple))
+            return conf_st[min(n, len(conf_st)) - 1]
 
         def admin(self, op, **k):
             if op == 0x06 and "verbose" in k:
@@ -110,7 +113,7 @@ def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0, recovery=0,
             atual[:] = PROG
         return True
 
-    P.flash_file, P.cmfg_conf_page = flash_file, lambda d: (b"c", None)
+    P.flash_file, P.cmfg_conf_page = flash_file, lambda d: (conf, None)
     u = (ui_classe or UiFalsa)(log, **ui)
     relogio = iter(range(0, 10 ** 8, 100))
     with mock.patch.multiple(g, verify=lambda: True, FW_DIR=os.devnull,
@@ -119,7 +122,7 @@ def rodar(ident, falha=(), mp=mpinfo(0x9B), cc=0, status_identify=0, recovery=0,
          mock.patch.object(g.time, "sleep", lambda s: None), \
          mock.patch.object(g.time, "time", lambda: next(relogio)), \
          contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        codigo = g.Fluxo(u, abrir=Nvme).executar(modo)
+        codigo = g.Fluxo(u, abrir=Nvme, nome=nome).executar(modo)
     return types.SimpleNamespace(log=log, codigo=codigo, etapas=u.etapas, g=g)
 
 
@@ -286,3 +289,79 @@ class Terminal(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NomeNoConf(unittest.TestCase):
+    def setUp(self):
+        self.P, self.g = carrega()
+        self.conf = bytearray(4096)
+        self.conf[:4] = b"CONF"
+
+    def test_conf_com_nome(self):
+        import oem
+        with contextlib.redirect_stdout(io.StringIO()):
+            novo = self.g.conf_com_nome(bytes(self.conf), ("Netac NV7000", "23073WJE40000001"))
+            self.assertEqual(oem.campos(novo), ("Netac NV7000", "23073WJE40000001"))
+            self.assertEqual(novo[:4], b"CONF")
+            self.assertIsNone(self.g.conf_com_nome(bytes(self.conf), None))
+            cheio = oem.aplica(self.conf, "OUTRO", "X1")
+            self.assertIsNone(self.g.conf_com_nome(bytes(cheio), ("Netac NV7000", "1")))
+
+    def run_com_nome(self, conf_st):
+        import oem
+        mp = bytearray(mpinfo(0x9B))
+        mp[:4] = b"INMW"
+        mp[0x1C:0x1C + 4] = b"SN01"
+        mp[0x30:0x30 + 5] = b"Netac"
+        r = rodar(ROM, mp=bytes(mp), conf_st=conf_st, conf=bytes(self.conf), nome=("Netac", "SN01"))
+        return r, [p for x in r.log if isinstance(x, tuple) for p in [x[1]]], oem
+
+    def test_run_manda_o_conf_com_o_nome(self):
+        r, enviados, oem = self.run_com_nome((0,))
+        self.assertEqual(r.codigo, 0)
+        self.assertEqual(len(enviados), 1)
+        self.assertEqual(oem.campos(enviados[0]), ("Netac", "SN01"))
+        self.assertIn("COMMIT", r.log)
+
+    def test_conf_com_nome_recusado_volta_ao_original(self):
+        r, enviados, oem = self.run_com_nome((2, 0))
+        self.assertEqual(r.codigo, 0)
+        self.assertEqual([oem.campos(p) for p in enviados], [("Netac", "SN01"), ("", "")])
+        self.assertEqual(enviados[1], bytes(self.conf))
+
+    def test_os_dois_conf_recusados_param_antes_do_commit(self):
+        r, enviados, _ = self.run_com_nome((2, 2))
+        self.assertEqual(len(enviados), 2)
+        self.assertNotIn("COMMIT", r.log)  # (o flash_file falso nao faz commit): o do rdisk nao foi enviado
+        self.assertNotEqual(r.codigo, 0)
+
+
+class NomeEscolhidoNoRun(unittest.TestCase):
+    def test_sem_nome_escolhido_vai_o_conf_original(self):
+        mp = bytearray(mpinfo(0x9B))
+        mp[:4] = b"INMW"
+        mp[0x30:0x30 + 5] = b"Netac"
+        mp[0x1C:0x1C + 4] = b"SN01"
+        conf = bytearray(4096)
+        conf[:4] = b"CONF"
+        r = rodar(ROM, mp=bytes(mp), conf=bytes(conf))
+        self.assertEqual(r.codigo, 0)
+        self.assertEqual([x[1] for x in r.log if isinstance(x, tuple)], [bytes(conf)])
+
+    def test_nome_escolhido_vai_no_conf(self):
+        import oem
+        mp = bytearray(mpinfo(0x9B))
+        mp[:4] = b"INMW"
+        mp[0x1C:0x1C + 4] = b"SN01"
+        mp[0x30:0x30 + 5] = b"Netac"
+        conf = bytearray(4096)
+        conf[:4] = b"CONF"
+        r = rodar(ROM, mp=bytes(mp), conf=bytes(conf), nome=("Meu SSD", "X1"))
+        self.assertEqual(r.codigo, 0)
+        enviados = [x[1] for x in r.log if isinstance(x, tuple)]
+        self.assertEqual([oem.campos(p) for p in enviados], [("Meu SSD", "X1")])
+
+    def test_nome_invalido_nem_comeca(self):
+        P, g = carrega()
+        with self.assertRaises(ValueError):
+            g.Fluxo(UiFalsa([]), nome=("Netác", "1"))

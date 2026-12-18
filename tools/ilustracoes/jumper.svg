@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 270" width="480" height="270" font-family="sans-serif" font-size="12" text-anchor="middle">
+<!-- Ilustracao propria deste projeto (esquema, nao e foto). Cores de tom medio, sem fundo: serve no tema claro e no escuro. -->
+<title>Jumper do ROM mode: ligar dois pontos de teste da placa do SSD, com o computador fora da tomada</title>
+<g fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-linejoin="round">
+  <path d="M30 40 h410 a10 10 0 0 1 10 10 v80 a10 10 0 0 1 -10 10 h-410 v-30 h-12 v-40 h12 z"/>
+  <path d="M30 80 h-12" stroke-width="1.5"/>
+  <rect x="70" y="60" width="70" height="60" rx="4"/>
+  <rect x="190" y="55" width="60" height="70" rx="3"/>
+  <rect x="270" y="55" width="60" height="70" rx="3"/>
+  <rect x="350" y="62" width="44" height="40" rx="3"/>
+</g>
+<g fill="#8a8a8a" font-size="10">
+  <text x="105" y="94">IG5236</text>
+  <text x="220" y="94">NAND</text><text x="300" y="94">NAND</text><text x="372" y="86">DRAM</text>
+  <text x="24" y="160" text-anchor="start" font-size="10">conector M.2</text>
+</g>
+<!-- fileira de pontos de teste -->
+<g stroke="#8a8a8a" stroke-width="1.5" fill="none">
+  <circle cx="90" cy="132" r="4"/><circle cx="110" cy="132" r="4"/><circle cx="130" cy="132" r="4"/>
+  <circle cx="150" cy="132" r="4"/><circle cx="170" cy="132" r="4"/>
+</g>
+<circle cx="90" cy="132" r="5" fill="#e5a50a" stroke="#e5a50a"/>
+<circle cx="170" cy="132" r="5" fill="#e5a50a" stroke="#e5a50a"/>
+<path d="M90 132 C 100 112, 160 112, 170 132" fill="none" stroke="#e5a50a" stroke-width="3" stroke-dasharray="6 4"/>
+<g fill="#8a8a8a" font-size="10">
+  <text x="90" y="152">1V8</text><text x="170" y="152">ROM</text>
+  <text x="130" y="152" fill="#e5a50a" font-weight="bold">jumper</text>
+</g>
+<!-- sequencia -->
+<g fill="#8a8a8a">
+  <text x="60" y="196" font-weight="bold">1</text><text x="60" y="212">PC fora</text><text x="60" y="226">da tomada</text>
+  <text x="155" y="196" font-weight="bold">2</text><text x="155" y="212">Ligue os</text><text x="155" y="226">2 pontos</text>
+  <text x="250" y="196" font-weight="bold">3</text><text x="250" y="212">Ligue o PC:</text><text x="250" y="226">MN-5236, 2 GB</text>
+  <text x="345" y="196" font-weight="bold">4</text><text x="345" y="212">Recupere</text><text x="345" y="226">no aplicativo</text>
+  <text x="430" y="196" font-weight="bold" fill="#e01b24">5</text><text x="430" y="212" fill="#e01b24">Desligue e</text><text x="430" y="226" fill="#e01b24">TIRE o jumper</text>
+  <text x="240" y="258" font-weight="bold">Os nomes dos pontos variam: confira na sua placa. Nunca ligue 1V8 ao GND.</text>
+</g>
+<g stroke="#8a8a8a" stroke-width="1.5"><path d="M95 208 h20 M190 208 h20 M290 208 h20 M380 208 h20"/></g>
+</svg>

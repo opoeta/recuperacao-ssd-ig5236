@@ -9,7 +9,7 @@ Aplicativo gráfico (Linux, GTK 4 + libadwaita), **em português**, que traz de 
 > ## ⚠️ Leia antes de usar
 > - **Todos os dados do SSD são apagados.** A recuperação devolve o disco, não os arquivos.
 > - O aplicativo grava firmware **direto no controlador**. Um pacote errado pode fazer o SSD **sumir do barramento**; a volta pode exigir mexer na placa (jumper do ROM mode).
-> - Os arquivos de firmware vêm de **sites de terceiros**, sem assinatura. Este repositório **não** os distribui.
+> - O firmware é da InnoGrit/Netac e vem de **sites de terceiros**, sem assinatura. O código-fonte **não** o traz; só a **ISO dos [Releases](https://github.com/opoeta/recuperacao-ssd-ig5236/releases/latest)** vem com o pacote `3.S.J.11` (NAND YMTC) embutido.
 > - Testado em **poucos discos** (Netac NV7000 2 TB, NAND YMTC). Outros modelos com IG5236 **não foram testados**.
 > - Se o SSD ainda está na **garantia**, use a garantia primeiro.
 > - Material fornecido "como está", **por sua conta e risco**. Sem vínculo com Netac, InnoGrit ou os sites citados.
@@ -71,6 +71,8 @@ Por dentro: a janela roda com o seu usuário; as ações que precisam de root pa
 
 ## 3. Instalar e abrir
 
+**Pacote pronto:** o `.deb` sem firmware está nos [Releases](https://github.com/opoeta/recuperacao-ssd-ig5236/releases/latest) (`sudo apt install ./ig5236-recuperacao_*_all.deb`); o aplicativo ensina a obter e conferir o firmware.
+
 O aplicativo roda no Ubuntu 24.04 ou mais novo (testado também no 26.04) e em distribuições com **GTK ≥ 4.12** e **libadwaita ≥ 1.5**.
 
 ```bash
@@ -94,6 +96,10 @@ sudo apt install ./dist/ig5236-recuperacao_*_all*.deb
 
 Para quem não tem Linux: um Ubuntu mínimo (~1 GB) que dá boot por um pendrive ou disco USB e **abre direto o aplicativo**, com o firmware embutido. Não tem área de trabalho nem rede.
 
+**Pronto para baixar:** a ISO está nos [Releases](https://github.com/opoeta/recuperacao-ssd-ig5236/releases/latest). Confira o SHA-256 e grave num pendrive ou disco USB (o disco é apagado): no Windows com o **Rufus** (modo DD) ou o **balenaEtcher**; no Linux com o `gravar-usb.sh` abaixo. O firmware embutido é o `3.S.J.11` para NAND **YMTC**: confira a NAND do seu SSD antes ([`docs/01`](docs/01-diagnostico.md)).
+
+Para gerar a sua:
+
 ```bash
 python3 -B -I tools/empacotar.py                                         # 1) pacote com firmware
 sudo live/criar-iso.sh dist/ig5236-recuperacao_*_all-com-firmware.deb    # 2) ISO (precisa de internet e ~5 GB)
@@ -103,7 +109,6 @@ sudo live/gravar-usb.sh dist/ig5236-live_*.iso /dev/sdX "MODELO do disco" # 3) g
 - O `gravar-usb.sh` só grava em **disco USB inteiro**, confere o **modelo** informado e confere a gravação byte a byte.
 - No primeiro boot, o sistema cria no resto do USB duas partições: **`IG5236-DADOS`** (ext4, registros e estado do aplicativo, mantidos entre boots) e **`RELATORIOS`** (FAT32, cópia dos registros e relatórios para **ler no Windows**).
 - Diagnóstico de boot: a entrada **"(diagnóstico)"** do menu mostra as mensagens do sistema, e um diagnóstico completo é salvo em `RELATORIOS\diagnostico` 90 s depois do boot, ao desligar e quando o aplicativo fecha com erro.
-- A ISO gerada traz o firmware: **não publique**.
 
 Detalhes: [`docs/12-pendrive-live.md`](docs/12-pendrive-live.md).
 
@@ -255,4 +260,4 @@ As informações de terceiros estão marcadas como tal. O que **observamos** dir
 
 ## 15. Licença
 
-Os arquivos **deste repositório** estão sob a licença **MIT** ([`LICENSE`](LICENSE)). O código em `vendor/` (baixado por você) pertence ao autor original e tem a licença dele. Os arquivos de **firmware** pertencem a seus titulares e **não** são distribuídos aqui.
+Os arquivos **deste repositório** estão sob a licença **MIT** ([`LICENSE`](LICENSE)). O código em `vendor/` (baixado por você) pertence ao autor original e tem a licença dele. Os arquivos de **firmware** pertencem a seus titulares: não são versionados neste repositório, e a ISO dos Releases os inclui sem alteração, só para a recuperação dos discos.

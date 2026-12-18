@@ -2,7 +2,7 @@
 
 Um Ubuntu mínimo que dá boot por USB e abre direto o aplicativo, já com o firmware. Serve para quem só tem Windows, ou para não mexer no sistema instalado.
 
-> A ISO leva o firmware embutido, que é de terceiros. **Gere a sua e não a publique.**
+> **Pronta para baixar** nos [Releases](https://github.com/opoeta/recuperacao-ssd-ig5236/releases/latest), com o firmware `3.S.J.11` (NAND YMTC) embutido. Para outra NAND, ou para conferir tudo você mesmo, gere a sua como abaixo.
 
 ## O que tem (e o que não tem)
 
